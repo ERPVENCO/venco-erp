@@ -8,12 +8,17 @@ function TablaScroll({ isMobile, children }) {
   return <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>{children}</div>
 }
 
+// Saldo que se muestra: el calculado en vivo desde las compras a crédito y sus abonos
+// (vista proveedores_con_saldo). Si la vista no existe todavía, usa el campo guardado.
+const saldoDe = (p) => Number(p?.saldo_calculado ?? p?.saldo_pendiente ?? 0)
+
 export default function Proveedores() {
   const [proveedores, setProveedores] = useState([])
   const [loading, setLoading] = useState(true)
   const [mostrarForm, setMostrarForm] = useState(false)
   const [editando, setEditando] = useState(null)
   const [proveedorDetalle, setProveedorDetalle] = useState(null)
+  const [sinVista, setSinVista] = useState(false) // true si la vista proveedores_con_saldo no existe en esta base
   // Detecta pantalla táctil — así una ventana de PC angosta no activa el scroll de tabla
   const [isMobile] = useState(() => window.matchMedia('(pointer: coarse)').matches)
   const [nuevo, setNuevo] = useState({
@@ -24,14 +29,22 @@ export default function Proveedores() {
 
   const cargar = async () => {
     setLoading(true)
-    const { data } = await supabase.from('proveedores').select('*').order('creado_en')
+    let { data, error } = await supabase.from('proveedores_con_saldo').select('*').order('creado_en')
+    setSinVista(!!error)
+    if (error) {
+      // La vista aún no existe en esta base: se usa la tabla (con el saldo guardado)
+      const res = await supabase.from('proveedores').select('*').order('creado_en')
+      data = res.data
+    }
     setProveedores(data || [])
     setLoading(false)
   }
 
+  // Siguiente número = el mayor que existe + 1 (contar filas repetía números después de eliminar un proveedor)
   const siguienteNumero = async () => {
-    const { data } = await supabase.from('proveedores').select('id')
-    return String((data?.length || 0) + 1).padStart(3, '0')
+    const { data } = await supabase.from('proveedores').select('codigo_manual')
+    const max = (data || []).reduce((m, p) => Math.max(m, parseInt(p.codigo_manual) || 0), 0)
+    return String(max + 1).padStart(3, '0')
   }
 
   const abrirEditar = (p) => {
@@ -74,9 +87,18 @@ export default function Proveedores() {
     cargar()
   }
 
+  // Primero se elimina y SOLO si salió bien se registra en auditoría
+  // (antes se auditaba antes de borrar: si la base lo rechazaba, quedaba una "eliminación" que no ocurrió).
   const eliminar = async (p) => {
     const confirmar = window.confirm(`¿Estás segura que deseas eliminar a "${p.empresa}"?`)
     if (!confirmar) return
+
+    const { error } = await supabase.from('proveedores').delete().eq('id', p.id)
+    if (error) {
+      alert(`No se pudo eliminar a "${p.empresa}": ${error.message}\n\nSi ya tiene compras registradas no se puede eliminar.`)
+      return
+    }
+
     const { data: { user } } = await supabase.auth.getUser()
     await supabase.from('auditoria').insert([{
       tabla: 'proveedores',
@@ -86,8 +108,6 @@ export default function Proveedores() {
       usuario_email: user?.email || 'desconocido',
       fecha: new Date().toISOString()
     }])
-    const { error } = await supabase.from('proveedores').delete().eq('id', p.id)
-    if (error) { alert('Error al eliminar: ' + error.message); return }
     cargar()
   }
 
@@ -110,8 +130,8 @@ export default function Proveedores() {
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>TELÉFONO</span><br/>{proveedorDetalle.telefono}</div>
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>DIRECCIÓN</span><br/>{proveedorDetalle.direccion || '—'}</div>
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>SALDO PENDIENTE</span><br/>
-                <b style={{ color: proveedorDetalle.saldo_pendiente > 0 ? '#B22222' : '#1A9156' }}>
-                  ${(proveedorDetalle.saldo_pendiente || 0).toLocaleString()}
+                <b style={{ color: saldoDe(proveedorDetalle) > 0 ? '#B22222' : '#1A9156' }}>
+                  ${saldoDe(proveedorDetalle).toLocaleString()}
                 </b>
               </div>
             </div>
@@ -130,6 +150,12 @@ export default function Proveedores() {
           ＋ Nuevo proveedor
         </button>
       </div>
+
+      {sinVista && (
+        <div style={{ background: '#FCEAEA', border: '1px solid #E8B4B4', borderRadius: 8, padding: '10px 14px', marginBottom: 14, fontSize: 13, color: '#B22222' }}>
+          ⚠️ No se encontró la vista <b>proveedores_con_saldo</b> en esta base de datos: se muestra el saldo guardado, que puede estar desactualizado. Corre <b>proveedores_con_saldo.sql</b> en el SQL Editor de Supabase.
+        </div>
+      )}
 
       {mostrarForm && (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 24, marginBottom: 20 }}>
@@ -196,8 +222,8 @@ export default function Proveedores() {
                     </td>
                     <td style={{ padding: '11px 16px', fontSize: 13, whiteSpace: 'nowrap' }}>{p.encargado || '—'}</td>
                     <td style={{ padding: '11px 16px', fontSize: 13, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{p.telefono}</td>
-                    <td style={{ padding: '11px 16px', fontSize: 13, fontFamily: 'monospace', color: p.saldo_pendiente > 0 ? '#B22222' : '#1A9156', whiteSpace: 'nowrap' }}>
-                      ${(p.saldo_pendiente || 0).toLocaleString()}
+                    <td style={{ padding: '11px 16px', fontSize: 13, fontFamily: 'monospace', color: saldoDe(p) > 0 ? '#B22222' : '#1A9156', whiteSpace: 'nowrap' }}>
+                      ${saldoDe(p).toLocaleString()}
                     </td>
                     <td style={{ padding: '8px 16px' }}>
                       <div style={{ display: 'flex', gap: 6 }}>

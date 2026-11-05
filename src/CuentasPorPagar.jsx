@@ -6,12 +6,13 @@ import { supabase } from "./supabase";
 // Lee de la vista `vista_cuentas_por_pagar` (compras a crédito con saldo en vivo)
 // Los abonos se registran como filas en `egresos` con compra_id.
 //
-// NUEVO:
 //  - Botón "＋ Saldo anterior": registra deudas con proveedores que ya existían antes del sistema.
 //    Crea una compra a crédito sin productos (folio ANT-0001...). No mueve inventario ni egresos.
-//  - Los abonos ahora piden la cuenta de donde salió la plata y la guardan en las columnas que
+//  - Los abonos piden la cuenta de donde salió la plata y la guardan en las columnas que
 //    ya usa Egresos (monto_efectivo / monto_transferencia_1 / tipo_cuenta_1), para que los saldos
 //    por cuenta cuadren. El método de pago se guarda en minúscula, como en el resto del sistema.
+//
+// Móvil: la tabla se desplaza de lado con el dedo, igual que en Ventas.
 // ------------------------------------------------------------------
 
 const COLOR_ROJO = "#B22222";
@@ -70,7 +71,7 @@ const colorEstado = {
 
 const esSaldoAnterior = (folio) => String(folio || "").startsWith("ANT-");
 
-// NUEVO: registra en la tabla auditoria, igual que Ventas y Compras. Si falla, no interrumpe la operación.
+// Registra en la tabla auditoria, igual que Ventas y Compras. Si falla, no interrumpe la operación.
 const auditar = async (accion, tabla, descripcion, datosAnteriores = null) => {
   try {
     const { data: { user } } = await supabase.auth.getUser();
@@ -102,7 +103,7 @@ export default function CuentasPorPagar({ onVolver }) {
   const [passwordInput, setPasswordInput] = useState("");
   const [errorPassword, setErrorPassword] = useState("");
 
-  // NUEVO: saldo anterior
+  // Saldo anterior
   const [proveedoresLista, setProveedoresLista] = useState([]);
   const [modalSaldo, setModalSaldo] = useState(false);
   const [guardandoSaldo, setGuardandoSaldo] = useState(false);
@@ -192,7 +193,7 @@ export default function CuentasPorPagar({ onVolver }) {
       setError("Ingresa un monto válido.");
       return;
     }
-    // NUEVO: si no es efectivo, hay que decir de qué cuenta salió la plata
+    // Si no es efectivo, hay que decir de qué cuenta salió la plata
     if (formAbono.metodo_pago !== "efectivo" && !formAbono.cuenta) {
       setError("Elige de qué cuenta salió el pago.");
       return;
@@ -226,7 +227,7 @@ export default function CuentasPorPagar({ onVolver }) {
     cargarCuentas();
   }
 
-  // NUEVO: registrar una deuda con un proveedor anterior al sistema
+  // Registrar una deuda con un proveedor anterior al sistema
   async function guardarSaldoAnterior(e) {
     e.preventDefault();
     const monto = Number(formSaldo.monto);
@@ -395,71 +396,74 @@ export default function CuentasPorPagar({ onVolver }) {
           No hay cuentas por pagar con estos filtros.
         </div>
       ) : (
+        /* Tabla con scroll horizontal, igual que Ventas */
         <div style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, overflow: "hidden" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr style={{ background: COLOR_FONDO, textAlign: "left" }}>
-                <th style={thStyle}>Proveedor</th>
-                <th style={thStyle}>Folio</th>
-                <th style={thStyle}>Fecha compra</th>
-                <th style={{ ...thStyle, textAlign: "right" }}>Total</th>
-                <th style={{ ...thStyle, textAlign: "right" }}>Pagado</th>
-                <th style={{ ...thStyle, textAlign: "right" }}>Saldo</th>
-                <th style={thStyle}>Estado</th>
-                <th style={thStyle}></th>
-              </tr>
-            </thead>
-            <tbody>
-              {cuentasFiltradas.map((c) => (
-                <tr key={c.compra_id} style={{ borderTop: "1px solid #eee" }}>
-                  <td style={tdStyle}>{c.proveedor_nombre}</td>
-                  <td style={tdStyle}>
-                    {c.folio}
-                    {esSaldoAnterior(c.folio) && (
-                      <span style={{ marginLeft: 6, background: "#E8F0FB", color: "#1A5FA8", padding: "1px 6px", borderRadius: 10, fontSize: 11, fontWeight: 600 }}>
-                        Anterior
-                      </span>
-                    )}
-                  </td>
-                  <td style={tdStyle}>{c.fecha_compra}</td>
-                  <td style={{ ...tdStyle, textAlign: "right" }}>{formatoCOP(c.total)}</td>
-                  <td style={{ ...tdStyle, textAlign: "right" }}>{formatoCOP(c.total_pagado)}</td>
-                  <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700 }}>{formatoCOP(c.saldo)}</td>
-                  <td style={tdStyle}>
-                    <span
-                      style={{
-                        color: colorEstado[c.estado_pago] || "#555",
-                        fontWeight: 600,
-                        fontSize: 13,
-                      }}
-                    >
-                      {c.estado_pago}
-                    </span>
-                  </td>
-                  <td style={{ ...tdStyle, whiteSpace: "nowrap" }}>
-                    {c.estado_pago !== "Pagada" && (
-                      <button style={btnMini} onClick={() => abrirAbono(c)}>
-                        Abonar
-                      </button>
-                    )}
-                    <button
-                      style={btnMini}
-                      onClick={() => {
-                        setModalHistorial(c);
-                        cargarHistorial(c.compra_id);
-                      }}
-                    >
-                      Historial
-                    </button>
-                  </td>
+          <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+            <table style={{ width: "100%", minWidth: 780, borderCollapse: "collapse" }}>
+              <thead>
+                <tr style={{ background: COLOR_FONDO, textAlign: "left" }}>
+                  <th style={thStyle}>Proveedor</th>
+                  <th style={thStyle}>Folio</th>
+                  <th style={thStyle}>Fecha compra</th>
+                  <th style={{ ...thStyle, textAlign: "right" }}>Total</th>
+                  <th style={{ ...thStyle, textAlign: "right" }}>Pagado</th>
+                  <th style={{ ...thStyle, textAlign: "right" }}>Saldo</th>
+                  <th style={thStyle}>Estado</th>
+                  <th style={thStyle}></th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {cuentasFiltradas.map((c) => (
+                  <tr key={c.compra_id} style={{ borderTop: "1px solid #eee" }}>
+                    <td style={tdStyle}>{c.proveedor_nombre}</td>
+                    <td style={tdStyle}>
+                      {c.folio}
+                      {esSaldoAnterior(c.folio) && (
+                        <span style={{ marginLeft: 6, background: "#E8F0FB", color: "#1A5FA8", padding: "1px 6px", borderRadius: 10, fontSize: 11, fontWeight: 600 }}>
+                          Anterior
+                        </span>
+                      )}
+                    </td>
+                    <td style={tdStyle}>{c.fecha_compra}</td>
+                    <td style={{ ...tdStyle, textAlign: "right" }}>{formatoCOP(c.total)}</td>
+                    <td style={{ ...tdStyle, textAlign: "right" }}>{formatoCOP(c.total_pagado)}</td>
+                    <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700 }}>{formatoCOP(c.saldo)}</td>
+                    <td style={tdStyle}>
+                      <span
+                        style={{
+                          color: colorEstado[c.estado_pago] || "#555",
+                          fontWeight: 600,
+                          fontSize: 13,
+                        }}
+                      >
+                        {c.estado_pago}
+                      </span>
+                    </td>
+                    <td style={tdStyle}>
+                      {c.estado_pago !== "Pagada" && (
+                        <button style={btnMini} onClick={() => abrirAbono(c)}>
+                          Abonar
+                        </button>
+                      )}
+                      <button
+                        style={btnMini}
+                        onClick={() => {
+                          setModalHistorial(c);
+                          cargarHistorial(c.compra_id);
+                        }}
+                      >
+                        Historial
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
-      {/* NUEVO — Modal: registrar saldo anterior */}
+      {/* Modal: registrar saldo anterior */}
       {modalSaldo && (
         <ModalFondo onClose={() => setModalSaldo(false)}>
           <form onSubmit={guardarSaldoAnterior} style={modalStyle}>
@@ -764,8 +768,8 @@ const inputStyle = {
   boxSizing: "border-box",
 };
 
-const thStyle = { padding: "9px 16px", fontSize: 10, color: "#9A8E85", fontWeight: 500 };
-const tdStyle = { padding: "10px 16px", fontSize: 13 };
+const thStyle = { padding: "9px 16px", fontSize: 10, color: "#9A8E85", fontWeight: 500, whiteSpace: "nowrap" };
+const tdStyle = { padding: "10px 16px", fontSize: 13, whiteSpace: "nowrap" };
 
 const modalStyle = {
   background: COLOR_FONDO,

@@ -1710,8 +1710,12 @@ const nombreGeo = (f, claves) => {
   return k2 ? p[k2] : ''
 }
 const CLAVES_DEP = ['DPTO_CNMBR', 'dpto_cnmbr', 'NOMBRE_DPT', 'NOMBRE_DEPARTAMENTO', 'NAME_1', 'name', 'NOMBRE']
-const CLAVES_MUN = ['MPIO_CNMBR', 'mpio_cnmbr', 'MPIO_NOMBRE', 'NOMBRE_MPIO', 'NAME_2', 'name', 'NOMBRE']
-const CLAVES_BAR = ['NOMBRE_BARRIO', 'NOMBRE', 'nombre', 'NOMBRE_BARRIO_VEREDA', 'name']
+const CLAVES_MUN = ['MPIO_NOMBR', 'MPIO_CNMBR', 'mpio_cnmbr', 'MPIO_NOMBRE', 'mpio_nombre', 'NOMBRE_MPIO', 'NAME_2', 'name', 'NOMBRE']
+const CLAVES_COM = ['Nombre_Comuna', 'NOMBRE_COMUNA', 'NOMBRE', 'nombre', 'name']
+const CLAVES_BAR = ['Nombre_Barrio', 'NOMBRE_BARRIO', 'NOMBRE', 'nombre', 'NOMBRE_BARRIO_VEREDA', 'name']
+
+// "ANTIOQUIA" -> "Antioquia", "NORTE DE SANTANDER" -> "Norte de Santander"
+const bonito = (t) => String(t).toLowerCase().replace(/(^|\s)([a-záéíóúñü])/g, (x, a, b) => a + b.toUpperCase()).replace(/(?<=\s)(De|Del|La|Las|Los|El|Y)\b/g, (w) => w.toLowerCase()).replace(/D\.c\./i, 'D.C.')
 const CAPITALES = {
   Amazonas: [-4.2153, -69.9406], Antioquia: [6.2442, -75.5812], Arauca: [7.0847, -70.7591], Atlántico: [10.9685, -74.7813],
   'Bogotá D.C.': [4.711, -74.0721], Bolívar: [10.391, -75.4794], Boyacá: [5.5353, -73.3678], Caldas: [5.0703, -75.5138],
@@ -1759,7 +1763,7 @@ function useGeo(url) {
 const SQL_METAS_UBI = `create table if not exists metas_ubicacion (
   id uuid primary key default gen_random_uuid(),
   anio int not null,
-  nivel text not null check (nivel in ('departamento','municipio','barrio')),
+  nivel text not null check (nivel in ('departamento','municipio','comuna','barrio')),
   clave text not null,
   valor_mensual numeric not null default 0,
   unique (anio, nivel, clave)
@@ -1767,12 +1771,13 @@ const SQL_METAS_UBI = `create table if not exists metas_ubicacion (
 alter table metas_ubicacion disable row level security;`
 
 function ModalMetasUbi({ anio, opciones, metas, onClose, onGuardado }) {
-  const niveles = [['departamento', 'Departamento'], ['municipio', 'Municipio'], ['barrio', 'Barrio de Medellín']]
+  const niveles = [['departamento', 'Departamento'], ['municipio', 'Municipio'], ['comuna', 'Comuna de Medellín'], ['barrio', 'Barrio de Medellín']]
   const [niv, setNiv] = useState('departamento')
   const [vals, setVals] = useState({})
   const [clave, setClave] = useState('')
   const [msg, setMsg] = useState('')
   const [guardando, setGuardando] = useState(false)
+  const [buscar, setBuscar] = useState('')
   useEffect(() => {
     const o = {}
     ;(opciones[niv] || []).forEach((n) => { const f = metas.find((m) => m.nivel === niv && claveNorm(m.clave) === claveNorm(n)); o[n] = f ? String(Number(f.valor_mensual)) : '' })
@@ -1789,7 +1794,7 @@ function ModalMetasUbi({ anio, opciones, metas, onClose, onGuardado }) {
     onGuardado()
   }
   const campo = { padding: 6, borderRadius: 6, border: '1px solid #bbb', width: '100%', boxSizing: 'border-box' }
-  const lista = opciones[niv] || []
+  const lista = (opciones[niv] || []).filter((n) => !buscar || claveNorm(n).includes(claveNorm(buscar))).slice(0, 80)
   return (
     <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 2000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 14 }}>
       <div onClick={(e) => e.stopPropagation()} style={{ background: C.crema, borderRadius: 16, padding: 20, width: 520, maxWidth: '100%', maxHeight: '92vh', overflowY: 'auto', boxShadow: sombra }}>
@@ -1798,12 +1803,13 @@ function ModalMetasUbi({ anio, opciones, metas, onClose, onGuardado }) {
         <div style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
           {niveles.map(([k, n]) => <button key={k} onClick={() => setNiv(k)} style={{ border: 'none', borderRadius: 12, padding: '4px 12px', cursor: 'pointer', fontWeight: 800, background: niv === k ? C.marca : C.dorado, color: niv === k ? '#fff' : C.texto }}>{n}</button>)}
         </div>
+        {(niv === 'comuna' || niv === 'barrio' || niv === 'municipio') && <input value={buscar} onChange={(e) => setBuscar(e.target.value)} placeholder="Buscar zona…" style={{ ...campo, marginBottom: 8 }} />}
         {lista.length === 0
-          ? <div style={{ fontWeight: 700, padding: 10 }}>{niv === 'barrio' ? 'Los barrios aparecen cuando existe el archivo medellin-barrios.geojson.' : 'Aún no hay clientes con esta ubicación.'}</div>
+          ? <div style={{ fontWeight: 700, padding: 10 }}>{niv === 'comuna' || niv === 'barrio' ? 'Aparecen cuando existen los archivos medellin-comunas.geojson y medellin-barrios.geojson en public/geo.' : 'Aún no hay clientes con esta ubicación.'}</div>
           : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
               {lista.map((n) => (
                 <div key={n}>
-                  <div style={{ fontWeight: 800, fontSize: 12 }}>{n}</div>
+                  <div style={{ fontWeight: 800, fontSize: 12 }}>{bonito(n)}</div>
                   <input type="number" value={vals[n] ?? ''} onChange={(e) => setVals({ ...vals, [n]: e.target.value })} style={campo} />
                 </div>
               ))}
@@ -1828,9 +1834,11 @@ function DashboardUbicacion({ rows, error, anio, setAnio, mes, setMes }) {
   const [metasU, setMetasU] = useState([])
   const [errMeta, setErrMeta] = useState(null)
   const [nivel, setNivel] = useState('colombia')
+  const [zona, setZona] = useState('comuna')
   const [modal, setModal] = useState(false)
   const gDep = useGeo('/geo/colombia-departamentos.geojson')
   const gMun = useGeo('/geo/antioquia-municipios.geojson')
+  const gCom = useGeo('/geo/medellin-comunas.geojson')
   const gBar = useGeo('/geo/medellin-barrios.geojson')
   useEffect(() => {
     supabase.from('clientes').select('id,empresa,departamento,municipio,latitud,longitud,ubicacion_precision').then((r) => { if (!r.error) setClientes(r.data || []) })
@@ -1870,15 +1878,17 @@ function DashboardUbicacion({ rows, error, anio, setAnio, mes, setMes }) {
       return Object.values(g).map((o) => finaliza(niv, { ...o, lat: o.np ? o.sLat / o.np : null, lng: o.np ? o.sLng / o.np : null })).sort((a, b) => b.venta - a.venta)
     }
     const esMed = (c) => claveNorm(c.municipio) === 'MEDELLIN'
-    const barrioDe = (c) => {
-      if (!gBar || c.latitud == null || !['direccion', 'esquina', 'barrio', 'manual'].includes(c.ubicacion_precision)) return null
+    // en qué comuna o barrio cae el cliente, según su punto en el mapa (solo si su ubicación es de dirección, esquina, barrio o manual)
+    const zonaDe = (geo, claves) => (c) => {
+      if (!geo || c.latitud == null || !['direccion', 'esquina', 'barrio', 'manual'].includes(c.ubicacion_precision)) return null
       const pt = { lat: Number(c.latitud), lng: Number(c.longitud) }
-      const f = gBar.features.find((ft) => puntoEnGeo(pt, ft.geometry))
-      return f ? nombreGeo(f, CLAVES_BAR) : null
+      const f = geo.features.find((ft) => puntoEnGeo(pt, ft.geometry))
+      return f ? nombreGeo(f, claves) : null
     }
     const deptos = agrupa('departamento', (c) => c.departamento).map((o) => (CAPITALES[o.name] ? { ...o, lat: CAPITALES[o.name][0], lng: CAPITALES[o.name][1] } : o))
     const munis = agrupa('municipio', (c) => c.municipio, (c) => c.departamento === 'Antioquia')
-    const barrios = gBar ? agrupa('barrio', barrioDe, esMed) : []
+    const comunas = gCom ? agrupa('comuna', zonaDe(gCom, CLAVES_COM), esMed) : []
+    const barrios = gBar ? agrupa('barrio', zonaDe(gBar, CLAVES_BAR), esMed) : []
     const porCliente = clientes.filter((c) => porCli[c.id] && c.latitud != null && c.longitud != null).map((c) => {
       const pc = porCli[c.id]
       return { name: c.empresa, venta: pc.venta, prev: pc.prev, crec: pc.prev > 0 ? ((pc.venta - pc.prev) / pc.prev) * 100 : null, cumpl: null, meta: 0, lat: Number(c.latitud) + (c.ubicacion_precision === 'municipio' ? desplazo(c.id + 'a') : 0), lng: Number(c.longitud) + (c.ubicacion_precision === 'municipio' ? desplazo(c.id + 'b') : 0), med: esMed(c) }
@@ -1887,16 +1897,17 @@ function DashboardUbicacion({ rows, error, anio, setAnio, mes, setMes }) {
     const ventasSin = sinUbicar.reduce((a, c) => a + porCli[c.id].venta, 0)
     const total = clientes.filter((c) => porCli[c.id] && c.departamento).reduce((a, c) => a + porCli[c.id].venta, 0)
     const totPrev = clientes.filter((c) => porCli[c.id] && c.departamento).reduce((a, c) => a + porCli[c.id].prev, 0)
-    return { deptos, munis, barrios, porCliente, sinUbicar: sinUbicar.length, ventasSin, total, totPrev }
-  }, [rows, clientes, metasU, gBar, anio, mes])
+    return { deptos, munis, comunas, barrios, porCliente, sinUbicar: sinUbicar.length, ventasSin, total, totPrev }
+  }, [rows, clientes, metasU, gCom, gBar, anio, mes])
 
   // lo que se muestra según la pestaña
+  const soloClientesMed = { lista: d.porCliente.filter((c) => c.med), geo: null, claves: CLAVES_COM, titulo: 'Clientes en Medellín' }
   const vista = {
     colombia: { lista: d.deptos, geo: gDep, claves: CLAVES_DEP, titulo: 'Departamentos' },
     antioquia: { lista: d.munis, geo: gMun, claves: CLAVES_MUN, titulo: 'Municipios de Antioquia' },
-    medellin: d.barrios.length
-      ? { lista: d.barrios, geo: gBar, claves: CLAVES_BAR, titulo: 'Barrios de Medellín' }
-      : { lista: d.porCliente.filter((c) => c.med), geo: null, claves: CLAVES_BAR, titulo: 'Clientes en Medellín' },
+    medellin: zona === 'barrio'
+      ? (gBar ? { lista: d.barrios, geo: gBar, claves: CLAVES_BAR, titulo: 'Barrios de Medellín', contorno: gCom, etiquetas: 'conVentas' } : soloClientesMed)
+      : (gCom ? { lista: d.comunas, geo: gCom, claves: CLAVES_COM, titulo: 'Comunas de Medellín', etiquetas: 'todas' } : soloClientesMed),
     combinado: { lista: d.porCliente, geo: gMun, claves: CLAVES_MUN, titulo: 'Clientes' },
   }[nivel]
   const maxV = Math.max(1, ...vista.lista.map((o) => o.venta))
@@ -1904,13 +1915,17 @@ function DashboardUbicacion({ rows, error, anio, setAnio, mes, setMes }) {
   const colorDe = (o) => (o.meta > 0 ? colorPct(o.cumpl) : o.crec == null ? C.azul : o.crec >= 0 ? C.verde : C.rojo)
   const p1 = (v) => (v == null ? '—' : v.toLocaleString('es-CO', { maximumFractionDigits: 1 }) + '%')
   const tipDe = (o) => [`Ventas: ${$(o.venta)}`, `Crecimiento: ${o.crec == null ? 'sin datos del año anterior' : pct(o.crec)}`, ...(o.meta > 0 ? [`Meta: ${$(o.meta)} (${p1(o.cumpl)})`] : [])]
-  const puntos = vista.lista.filter((o) => o.lat != null).map((o) => ({ name: o.name, lat: o.lat, lng: o.lng, color: colorDe(o), radio: 6 + 26 * Math.sqrt(o.venta / maxV), tip: tipDe(o) }))
+  const burbujas = vista.lista.filter((o) => o.lat != null).map((o) => ({ name: o.name, lat: o.lat, lng: o.lng, color: colorDe(o), radio: 6 + 26 * Math.sqrt(o.venta / maxV), tip: tipDe(o) }))
+  const personas = d.porCliente.filter((c) => nivel === 'combinado' || c.med).map((c) => ({ name: c.name, lat: c.lat, lng: c.lng, color: colorDe(c), persona: true, tip: tipDe(c) }))
+  // Colombia y Antioquia: zonas pintadas si existe el archivo (si no, círculos). Medellín y combinado: clientes como personas.
+  const puntos = nivel === 'colombia' || nivel === 'antioquia' ? (vista.geo ? [] : burbujas) : personas
   const valores = {}
-  vista.lista.forEach((o) => { valores[claveNorm(o.name)] = { t: o.venta / maxV, tip: tipDe(o) } })
+  vista.lista.forEach((o) => { valores[claveNorm(o.name)] = { t: o.venta / maxV, tip: tipDe(o), color: colorDe(o), label: compacto(o.venta) } })
 
   const opciones = {
     departamento: [...new Set(clientes.map((c) => c.departamento).filter(Boolean))].sort(),
     municipio: [...new Set(clientes.filter((c) => c.departamento === 'Antioquia').map((c) => c.municipio).filter(Boolean))].sort(),
+    comuna: gCom ? [...new Set(gCom.features.map((f) => nombreGeo(f, CLAVES_COM)).filter(Boolean))].sort() : [],
     barrio: gBar ? [...new Set(gBar.features.map((f) => nombreGeo(f, CLAVES_BAR)).filter(Boolean))].sort() : [],
   }
 
@@ -1947,7 +1962,7 @@ function DashboardUbicacion({ rows, error, anio, setAnio, mes, setMes }) {
         </div>
         <div style={{ fontSize: 12, lineHeight: 1.5 }}>
           <b>Cómo leer el mapa</b><br />
-          Tamaño del círculo = ventas.<br />
+          Zonas en color claro; cada cliente es una persona.<br />Sin archivo de zonas, el círculo es más grande si vende más.<br />
           <span style={{ color: C.verde, fontWeight: 800 }}>●</span> cumple la meta o crece<br />
           <span style={{ color: '#E6A800', fontWeight: 800 }}>●</span> entre 70 % y 100 % de la meta<br />
           <span style={{ color: C.rojo, fontWeight: 800 }}>●</span> bajo la meta o decrece<br />
@@ -1973,21 +1988,29 @@ function DashboardUbicacion({ rows, error, anio, setAnio, mes, setMes }) {
             <button key={k} onClick={() => setNivel(k)} style={{ border: 'none', borderRadius: 12, padding: '6px 16px', cursor: 'pointer', fontWeight: 800, background: nivel === k ? C.marca : C.dorado, color: nivel === k ? '#fff' : C.texto }}>{n}</button>
           ))}
         </div>
+        {nivel === 'medellin' && (
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <b style={{ fontSize: 12 }}>Ver por:</b>
+            {[['comuna', 'Comunas'], ['barrio', 'Barrios']].map(([k, n]) => (
+              <button key={k} onClick={() => setZona(k)} style={{ border: 'none', borderRadius: 12, padding: '4px 14px', cursor: 'pointer', fontWeight: 800, background: zona === k ? C.marca : '#f4f1e6', color: zona === k ? '#fff' : C.texto }}>{n}</button>
+            ))}
+          </div>
+        )}
         {sinClientes && <div style={{ ...caja, fontWeight: 700 }}>Todavía no hay ventas de clientes con ubicación. Completa el departamento y el municipio de tus clientes (módulo Clientes) y el mapa se llenará solo.</div>}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 12, alignItems: 'start' }}>
           <div style={{ gridColumn: 'span 2', ...caja, padding: 8, height: alto, minWidth: 0 }}>
             <Suspense fallback={<div style={{ padding: 20, fontWeight: 700 }}>Cargando mapa…</div>}>
-              <MapaVentas nivel={nivel} puntos={puntos} geo={vista.geo} claves={vista.claves} valores={valores} />
+              <MapaVentas nivel={nivel} puntos={puntos} geo={vista.geo} claves={vista.claves} valores={valores} contorno={vista.contorno} etiquetas={vista.etiquetas || (nivel === 'colombia' ? 'todas' : 'conVentas')} />
             </Suspense>
           </div>
           <div style={caja}>
             <div style={{ textAlign: 'center', fontWeight: 900, fontSize: 16, marginBottom: 8 }}>{vista.titulo}</div>
             <div style={{ height: alto - 40, overflow: 'auto' }}>
               <Tabla cols={['Zona', 'Ventas', 'Crec.', 'Meta']}
-                filas={[...vista.lista.slice(0, 40).map((o) => [o.name, $(o.venta), pct(o.crec), o.meta > 0 ? p1(o.cumpl) : '—']),
+                filas={[...vista.lista.slice(0, 40).map((o) => [bonito(o.name), $(o.venta), pct(o.crec), o.meta > 0 ? p1(o.cumpl) : '—']),
                   ['Total', $(vista.lista.reduce((a, o) => a + o.venta, 0)), '', '']]} />
             </div>
-            {nivel === 'medellin' && !gBar && <div style={{ fontSize: 11, marginTop: 6 }}>Para ver los barrios pintados falta el archivo <b>medellin-barrios.geojson</b> en la carpeta public/geo.</div>}
+            {nivel === 'medellin' && !(zona === 'barrio' ? gBar : gCom) && <div style={{ fontSize: 11, marginTop: 6 }}>Para ver {zona === 'barrio' ? 'los barrios pintados falta el archivo' : 'las comunas pintadas falta el archivo'} <b>{zona === 'barrio' ? 'medellin-barrios' : 'medellin-comunas'}.geojson</b> en la carpeta public/geo.</div>}
             {nivel === 'colombia' && !gDep && <div style={{ fontSize: 11, marginTop: 6 }}>Los departamentos se pintan al agregar <b>colombia-departamentos.geojson</b> en public/geo; mientras tanto se ven los círculos.</div>}
             {nivel === 'antioquia' && !gMun && <div style={{ fontSize: 11, marginTop: 6 }}>Los municipios se pintan al agregar <b>antioquia-municipios.geojson</b> en public/geo.</div>}
           </div>

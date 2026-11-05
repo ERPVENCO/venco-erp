@@ -124,7 +124,11 @@ function Caja({ onVolver }) {
         </div>
       )}
 
-      {vista === 'ingresos' && <Ingresos desde={desde} hasta={hasta} />}
+      <style>{`
+  div:has(> table) { overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
+  div:has(> table) > table { min-width: 780px; white-space: nowrap; }
+`}</style>
+{vista === 'ingresos' && <Ingresos desde={desde} hasta={hasta} />}
       {vista === 'egresos' && <Egresos desde={desde} hasta={hasta} />}
       {vista === 'balance' && <Balance desde={desde} hasta={hasta} />}
       {vista === 'saldos' && <Saldos />}{/* NUEVO (4/4) */}

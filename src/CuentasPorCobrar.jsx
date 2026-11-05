@@ -6,11 +6,12 @@ import { supabase } from "./supabase";
 // Lee de la vista `vista_cuentas_por_cobrar` (ventas a crédito con saldo en vivo)
 // Los abonos de clientes se registran como filas en `ingresos` con venta_id.
 //
-// NUEVO:
 //  - Botón "＋ Saldo anterior": registra deudas de clientes que ya existían antes del sistema.
 //    Crea una venta a crédito sin productos (folio ANT-0001...). No mueve inventario ni ingresos.
-//  - Los abonos ahora piden la cuenta donde entró la plata (se guarda en ingresos.tipo_cuenta).
+//  - Los abonos piden la cuenta donde entró la plata (se guarda en ingresos.tipo_cuenta).
 //    REQUIERE haber corrido paso1b_ingresos_manuales.sql (agrega esa columna).
+//
+// Móvil: la tabla se desplaza de lado con el dedo, igual que en Ventas.
 // ------------------------------------------------------------------
 
 const COLOR_ROJO = "#B22222";
@@ -68,7 +69,7 @@ const colorEstado = {
 
 const esSaldoAnterior = (folio) => String(folio || "").startsWith("ANT-");
 
-// NUEVO: registra en la tabla auditoria, igual que Ventas y Compras. Si falla, no interrumpe la operación.
+// Registra en la tabla auditoria, igual que Ventas y Compras. Si falla, no interrumpe la operación.
 const auditar = async (accion, tabla, descripcion, datosAnteriores = null) => {
   try {
     const { data: { user } } = await supabase.auth.getUser();
@@ -100,12 +101,18 @@ export default function CuentasPorCobrar({ onVolver }) {
   const [passwordInput, setPasswordInput] = useState("");
   const [errorPassword, setErrorPassword] = useState("");
 
-  // NUEVO: saldo anterior
+  // Saldo anterior
   const [clientesLista, setClientesLista] = useState([]);
   const [modalSaldo, setModalSaldo] = useState(false);
   const [guardandoSaldo, setGuardandoSaldo] = useState(false);
   const saldoVacio = { cliente_id: "", referencia: "", monto: "", fecha: hoyBogota(), vencimiento: "" };
   const [formSaldo, setFormSaldo] = useState(saldoVacio);
+
+  const campo = { ...inputStyle, width: "100%" };
+  const campoFiltro = inputStyle;
+  const modal = modalStyle;
+  const filaBotones = { display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 };
+  const botonModal = {};
 
   useEffect(() => {
     cargarCuentas();
@@ -185,6 +192,11 @@ export default function CuentasPorCobrar({ onVolver }) {
     });
   }
 
+  function abrirHistorial(c) {
+    setModalHistorial(c);
+    cargarHistorial(c.venta_id);
+  }
+
   async function guardarAbono(e) {
     e.preventDefault();
     const monto = Number(formAbono.monto);
@@ -192,7 +204,7 @@ export default function CuentasPorCobrar({ onVolver }) {
       setError("Ingresa un monto válido.");
       return;
     }
-    // NUEVO: si no es efectivo, hay que decir a qué cuenta entró la plata
+    // Si no es efectivo, hay que decir a qué cuenta entró la plata
     if (formAbono.metodo_pago !== "efectivo" && !formAbono.cuenta) {
       setError("Elige a qué cuenta entró el pago.");
       return;
@@ -220,7 +232,7 @@ export default function CuentasPorCobrar({ onVolver }) {
     cargarCuentas();
   }
 
-  // NUEVO: registrar una deuda de cliente anterior al sistema
+  // Registrar una deuda de cliente anterior al sistema
   async function guardarSaldoAnterior(e) {
     e.preventDefault();
     const monto = Number(formSaldo.monto);
@@ -333,7 +345,10 @@ export default function CuentasPorCobrar({ onVolver }) {
         </div>
         <button
           onClick={() => { setFormSaldo({ ...saldoVacio, fecha: hoyBogota() }); setModalSaldo(true); }}
-          style={{ background: "#1A5FA8", color: "#fff", border: "none", borderRadius: 7, padding: "9px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer" }}
+          style={{
+            background: "#1A5FA8", color: "#fff", border: "none", borderRadius: 7,
+            padding: "9px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer",
+          }}
         >
           ＋ Saldo anterior
         </button>
@@ -346,10 +361,12 @@ export default function CuentasPorCobrar({ onVolver }) {
       )}
 
       {/* Resumen */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 16, marginBottom: 24 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 16, marginBottom: 16 }}>
         <TarjetaResumen titulo="Total por cobrar" valor={formatoCOP(totalPorCobrar)} color={COLOR_ROJO} />
         <TarjetaResumen titulo="Facturas pendientes" valor={facturasPendientes} color="#b8860b" />
         <TarjetaResumen titulo="Facturas vencidas" valor={facturasVencidas} color={facturasVencidas > 0 ? COLOR_ROJO : "#1e7e34"} />
+      </div>
+      <div style={{ marginBottom: 24 }}>
         <TarjetaResumen
           titulo="Mayor deuda"
           valor={clienteMayorDeuda ? `${clienteMayorDeuda[0]} — ${formatoCOP(clienteMayorDeuda[1])}` : "—"}
@@ -360,14 +377,14 @@ export default function CuentasPorCobrar({ onVolver }) {
 
       {/* Filtros */}
       <div style={{ display: "flex", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
-        <select value={filtroEstado} onChange={(e) => setFiltroEstado(e.target.value)} style={inputStyle}>
+        <select value={filtroEstado} onChange={(e) => setFiltroEstado(e.target.value)} style={campoFiltro}>
           {["Todas", "Pendiente", "Parcial", "Pagada", "Vencidas"].map((e) => (
             <option key={e} value={e}>
               {e}
             </option>
           ))}
         </select>
-        <select value={filtroCliente} onChange={(e) => setFiltroCliente(e.target.value)} style={inputStyle}>
+        <select value={filtroCliente} onChange={(e) => setFiltroCliente(e.target.value)} style={campoFiltro}>
           <option value="">Todos los clientes</option>
           {clientes.map((c) => (
             <option key={c} value={c}>
@@ -380,7 +397,7 @@ export default function CuentasPorCobrar({ onVolver }) {
           placeholder="Buscar por folio..."
           value={busquedaFolio}
           onChange={(e) => setBusquedaFolio(e.target.value)}
-          style={inputStyle}
+          style={campoFiltro}
         />
       </div>
 
@@ -391,8 +408,10 @@ export default function CuentasPorCobrar({ onVolver }) {
           No hay cuentas por cobrar con estos filtros.
         </div>
       ) : (
+        /* Tabla con scroll horizontal, igual que Ventas */
         <div style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, overflow: "hidden" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+          <table style={{ width: "100%", minWidth: 780, borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ background: COLOR_FONDO, textAlign: "left" }}>
                 <th style={thStyle}>Cliente</th>
@@ -439,13 +458,7 @@ export default function CuentasPorCobrar({ onVolver }) {
                         Abonar
                       </button>
                     )}
-                    <button
-                      style={btnMini}
-                      onClick={() => {
-                        setModalHistorial(c);
-                        cargarHistorial(c.venta_id);
-                      }}
-                    >
+                    <button style={btnMini} onClick={() => abrirHistorial(c)}>
                       Historial
                     </button>
                   </td>
@@ -453,13 +466,14 @@ export default function CuentasPorCobrar({ onVolver }) {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
-      {/* NUEVO — Modal: registrar saldo anterior */}
+      {/* Modal: registrar saldo anterior */}
       {modalSaldo && (
         <ModalFondo onClose={() => setModalSaldo(false)}>
-          <form onSubmit={guardarSaldoAnterior} style={modalStyle}>
+          <form onSubmit={guardarSaldoAnterior} style={modal}>
             <h2 style={{ color: COLOR_ROJO, marginTop: 0 }}>Registrar saldo anterior</h2>
             <p style={{ color: "#555", fontSize: 13, marginTop: 0 }}>
               Para lo que un cliente ya te debía antes de usar el sistema. Solo crea la cuenta por cobrar para que puedas abonarla: no mueve inventario ni ingresos.
@@ -470,7 +484,7 @@ export default function CuentasPorCobrar({ onVolver }) {
                 required
                 value={formSaldo.cliente_id}
                 onChange={(e) => setFormSaldo((f) => ({ ...f, cliente_id: e.target.value }))}
-                style={{ ...inputStyle, width: "100%" }}
+                style={campo}
               >
                 <option value="">Selecciona un cliente...</option>
                 {clientesLista.map((c) => (
@@ -487,19 +501,20 @@ export default function CuentasPorCobrar({ onVolver }) {
                 value={formSaldo.referencia}
                 onChange={(e) => setFormSaldo((f) => ({ ...f, referencia: e.target.value }))}
                 placeholder="Ej. Factura vieja 1234"
-                style={{ ...inputStyle, width: "100%" }}
+                style={campo}
               />
             </CampoForm>
 
             <CampoForm label="Valor pendiente hoy">
               <input
                 type="number"
+                inputMode="numeric"
                 required
                 min="1"
                 step="1"
                 value={formSaldo.monto}
                 onChange={(e) => setFormSaldo((f) => ({ ...f, monto: e.target.value }))}
-                style={{ ...inputStyle, width: "100%" }}
+                style={campo}
               />
             </CampoForm>
 
@@ -509,7 +524,7 @@ export default function CuentasPorCobrar({ onVolver }) {
                 required
                 value={formSaldo.fecha}
                 onChange={(e) => setFormSaldo((f) => ({ ...f, fecha: e.target.value }))}
-                style={{ ...inputStyle, width: "100%" }}
+                style={campo}
               />
             </CampoForm>
 
@@ -518,15 +533,15 @@ export default function CuentasPorCobrar({ onVolver }) {
                 type="date"
                 value={formSaldo.vencimiento}
                 onChange={(e) => setFormSaldo((f) => ({ ...f, vencimiento: e.target.value }))}
-                style={{ ...inputStyle, width: "100%" }}
+                style={campo}
               />
             </CampoForm>
 
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
-              <button type="button" style={btnSecundario} onClick={() => setModalSaldo(false)}>
+            <div style={filaBotones}>
+              <button type="button" style={{ ...btnSecundario, ...botonModal }} onClick={() => setModalSaldo(false)}>
                 Cancelar
               </button>
-              <button type="submit" style={btnRojo} disabled={guardandoSaldo}>
+              <button type="submit" style={{ ...btnRojo, ...botonModal }} disabled={guardandoSaldo}>
                 {guardandoSaldo ? "Guardando..." : "Guardar saldo anterior"}
               </button>
             </div>
@@ -537,7 +552,7 @@ export default function CuentasPorCobrar({ onVolver }) {
       {/* Modal: registrar abono */}
       {modalAbono && (
         <ModalFondo onClose={() => setModalAbono(null)}>
-          <form onSubmit={guardarAbono} style={modalStyle}>
+          <form onSubmit={guardarAbono} style={modal}>
             <h2 style={{ color: COLOR_ROJO, marginTop: 0 }}>Registrar abono</h2>
             <p style={{ color: "#555", fontSize: 14 }}>
               {modalAbono.cliente_nombre} — Folio {modalAbono.folio}
@@ -548,13 +563,14 @@ export default function CuentasPorCobrar({ onVolver }) {
             <CampoForm label="Monto del abono">
               <input
                 type="number"
+                inputMode="numeric"
                 required
                 min="1"
                 step="1"
                 autoFocus
                 value={formAbono.monto}
                 onChange={(e) => setFormAbono((f) => ({ ...f, monto: e.target.value }))}
-                style={inputStyle}
+                style={campo}
               />
             </CampoForm>
 
@@ -564,7 +580,7 @@ export default function CuentasPorCobrar({ onVolver }) {
                 required
                 value={formAbono.fecha}
                 onChange={(e) => setFormAbono((f) => ({ ...f, fecha: e.target.value }))}
-                style={inputStyle}
+                style={campo}
               />
             </CampoForm>
 
@@ -572,7 +588,7 @@ export default function CuentasPorCobrar({ onVolver }) {
               <select
                 value={formAbono.metodo_pago}
                 onChange={(e) => setFormAbono((f) => ({ ...f, metodo_pago: e.target.value, cuenta: "" }))}
-                style={inputStyle}
+                style={campo}
               >
                 {METODOS_PAGO.map((m) => (
                   <option key={m.value} value={m.value}>
@@ -587,7 +603,7 @@ export default function CuentasPorCobrar({ onVolver }) {
                 <select
                   value={formAbono.cuenta}
                   onChange={(e) => setFormAbono((f) => ({ ...f, cuenta: e.target.value }))}
-                  style={inputStyle}
+                  style={campo}
                 >
                   <option value="">Selecciona...</option>
                   {Object.entries(CUENTAS).map(([k, v]) => (
@@ -604,15 +620,15 @@ export default function CuentasPorCobrar({ onVolver }) {
                 type="text"
                 value={formAbono.concepto}
                 onChange={(e) => setFormAbono((f) => ({ ...f, concepto: e.target.value }))}
-                style={inputStyle}
+                style={campo}
               />
             </CampoForm>
 
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
-              <button type="button" style={btnSecundario} onClick={() => setModalAbono(null)}>
+            <div style={filaBotones}>
+              <button type="button" style={{ ...btnSecundario, ...botonModal }} onClick={() => setModalAbono(null)}>
                 Cancelar
               </button>
-              <button type="submit" style={btnRojo}>
+              <button type="submit" style={{ ...btnRojo, ...botonModal }}>
                 Guardar abono
               </button>
             </div>
@@ -623,7 +639,7 @@ export default function CuentasPorCobrar({ onVolver }) {
       {/* Modal: historial de abonos */}
       {modalHistorial && (
         <ModalFondo onClose={() => setModalHistorial(null)}>
-          <div style={modalStyle}>
+          <div style={modal}>
             <h2 style={{ color: COLOR_ROJO, marginTop: 0 }}>
               Historial — {modalHistorial.cliente_nombre} (Folio {modalHistorial.folio})
             </h2>
@@ -637,18 +653,22 @@ export default function CuentasPorCobrar({ onVolver }) {
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
-                    padding: "8px 0",
+                    gap: 10,
+                    padding: "10px 0",
                     borderBottom: "1px solid #f0f0f0",
                   }}
                 >
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 600 }}>{formatoCOP(g.monto)}</div>
-                    <div style={{ fontSize: 12, color: "#777" }}>
+                    <div style={{ fontSize: 12, color: "#777", wordBreak: "break-word" }}>
                       {formatoFechaHora(g.fecha)} · {g.metodo_pago}
                       {g.tipo_cuenta ? ` · ${nombreCuenta(g.tipo_cuenta)}` : ""} · {g.concepto}
                     </div>
                   </div>
-                  <button style={{ ...btnMini, color: COLOR_ROJO }} onClick={() => pedirEliminarAbono(g)}>
+                  <button
+                    style={{ ...btnMini, color: COLOR_ROJO, marginRight: 0, flexShrink: 0 }}
+                    onClick={() => pedirEliminarAbono(g)}
+                  >
                     Eliminar
                   </button>
                 </div>
@@ -666,7 +686,7 @@ export default function CuentasPorCobrar({ onVolver }) {
       {/* Confirmación con contraseña para eliminar abono */}
       {confirmEliminarAbono && (
         <ModalFondo onClose={() => setConfirmEliminarAbono(null)}>
-          <div style={modalStyle}>
+          <div style={modal}>
             <h2 style={{ color: COLOR_ROJO, marginTop: 0 }}>Eliminar abono</h2>
             <p>Esta acción no se puede deshacer. Ingresa la contraseña para confirmar:</p>
             <input
@@ -674,15 +694,15 @@ export default function CuentasPorCobrar({ onVolver }) {
               autoFocus
               value={passwordInput}
               onChange={(e) => setPasswordInput(e.target.value)}
-              style={inputStyle}
+              style={campo}
               onKeyDown={(e) => e.key === "Enter" && confirmarPassword()}
             />
             {errorPassword && <p style={{ color: COLOR_ROJO, fontSize: 14 }}>{errorPassword}</p>}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
-              <button style={btnSecundario} onClick={() => setConfirmEliminarAbono(null)}>
+            <div style={filaBotones}>
+              <button style={{ ...btnSecundario, ...botonModal }} onClick={() => setConfirmEliminarAbono(null)}>
                 Cancelar
               </button>
-              <button style={btnRojo} onClick={confirmarPassword}>
+              <button style={{ ...btnRojo, ...botonModal }} onClick={confirmarPassword}>
                 Confirmar
               </button>
             </div>
@@ -696,9 +716,9 @@ export default function CuentasPorCobrar({ onVolver }) {
 // ------------------------------------------------------------------
 function TarjetaResumen({ titulo, valor, color, pequeno }) {
   return (
-    <div style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, padding: "18px 20px" }}>
+    <div style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, padding: "18px 20px", minWidth: 0 }}>
       <p style={{ margin: 0, color: "#9A8E85", fontSize: 11 }}>{titulo}</p>
-      <p style={{ margin: "6px 0 0", color, fontSize: pequeno ? 15 : 22, fontWeight: 700 }}>{valor}</p>
+      <p style={{ margin: "6px 0 0", color, fontSize: pequeno ? 15 : "clamp(16px, 4.5vw, 22px)", fontWeight: 700, wordBreak: "break-word" }}>{valor}</p>
     </div>
   );
 }
@@ -770,8 +790,8 @@ const inputStyle = {
   boxSizing: "border-box",
 };
 
-const thStyle = { padding: "9px 16px", fontSize: 10, color: "#9A8E85", fontWeight: 500 };
-const tdStyle = { padding: "10px 16px", fontSize: 13 };
+const thStyle = { padding: "9px 16px", fontSize: 10, color: "#9A8E85", fontWeight: 500, whiteSpace: "nowrap" };
+const tdStyle = { padding: "10px 16px", fontSize: 13, whiteSpace: "nowrap" };
 
 const modalStyle = {
   background: COLOR_FONDO,

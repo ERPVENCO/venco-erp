@@ -140,6 +140,35 @@ const repartirLotesFIFO = (cajas) => {
 }
 // REPARTO_FIN
 
+// BORRADOR_INICIO
+// Borrador automático del formulario de Producción: vive en el navegador, es por usuario y caduca a los 7 días.
+const BORRADOR_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const claveBorradorProduccion = (email) => `venco:borrador-produccion:${email}`
+
+// Al recuperar un borrador, las existencias de los lotes pueden haber cambiado: se consultan de nuevo.
+// Lo automático se recalcula con las existencias de ahora; lo que el usuario fijó a mano se respeta.
+const refrescarLotesCajas = async (cajasBorrador) => {
+  const ids = [...new Set(cajasBorrador.flatMap(c => c.productos.flatMap(p => p.ingredientes.map(i => i.materia_prima_id).filter(Boolean))))]
+  const lotesPorId = {}
+  await Promise.all(ids.map(async (id) => { lotesPorId[id] = await fetchLotesDisponibles(id, {}) }))
+  const conLotes = cajasBorrador.map(c => ({
+    ...c,
+    productos: c.productos.map(p => ({
+      ...p,
+      ingredientes: p.ingredientes.map(i => {
+        const disp = lotesPorId[i.materia_prima_id] || []
+        return {
+          ...i,
+          lotes_disponibles: disp,
+          lotes_usados: (i.lotes_usados || []).map(lu => ({ ...lu, disponible: disp.find(l => l.id === lu.lote_id)?.cantidad_actual ?? 0 }))
+        }
+      })
+    }))
+  }))
+  return repartirLotesFIFO(conLotes)
+}
+// BORRADOR_FIN
+
 // ── Permisos ──
 // ÚNICO punto donde se decide qué puede hacer cada usuario. Los módulos preguntan por
 // permisos (ej. puede('formulaciones.ver')), nunca por roles.
@@ -151,7 +180,7 @@ const repartirLotesFIFO = (cajas) => {
 //   y siempre con bolsas). Déjalo en false para el uso normal.
 const SIMULAR_OPERARIO = false
 
-function usePermisos() {
+function usePermisos() {  
   const puede = (_permiso) => !SIMULAR_OPERARIO
   return { puede, cargando: false }
 }
@@ -159,6 +188,11 @@ function usePermisos() {
 export default function Manufactura() {
   const [vista, setVista] = useState('menu')
   const { puede, cargando } = usePermisos()
+  const [emailUsuario, setEmailUsuario] = useState(null)
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => setEmailUsuario(data?.user?.email || 'anonimo')).catch(() => setEmailUsuario('anonimo'))
+  }, [])
+  const hayBorrador = (() => { try { return !!emailUsuario && !!localStorage.getItem(claveBorradorProduccion(emailUsuario)) } catch { return false } })()
 
   if (cargando) return <div style={{ padding: 40, textAlign: 'center', color: '#9A8E85' }}>Cargando...</div>
 
@@ -170,13 +204,18 @@ export default function Manufactura() {
 
   return (
     <div>
-      <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 6 }}>🏭 Manufactura</div>
+      <style>{`
+  div:has(> table) { overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
+  div:has(> table) > table { min-width: 780px; white-space: nowrap; }
+`}</style>
+<div style={{ fontSize: 20, fontWeight: 700, marginBottom: 6 }}>🏭 Manufactura</div>
       {vista === 'menu' && (
         <div>
           <div style={{ display: 'flex', gap: 8, marginBottom: 24 }}>
             {opciones.map(m => (
               <button key={m.id} onClick={() => setVista(m.id)} style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: '14px 20px', fontSize: 13, fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 20 }}>{m.icon}</span> {m.label}
+                {m.id === 'produccion' && hayBorrador && <span style={{ fontSize: 10, fontWeight: 600, color: '#C07D00', background: '#FEF3DC', padding: '2px 7px', borderRadius: 10 }}>📝 borrador</span>}
               </button>
             ))}
           </div>
@@ -1194,6 +1233,10 @@ function Produccion({ puede, onVolver }) {
   const [batchesDisp, setBatchesDisp] = useState([])  // batches disponibles para poner en uso
   const [batchSelUso, setBatchSelUso] = useState('')
   const [cambiandoUso, setCambiandoUso] = useState(false)
+  const [usuarioEmail, setUsuarioEmail] = useState(null)
+  const [borradorInfo, setBorradorInfo] = useState(null) // { ts } si el formulario se recuperó de un borrador
+  const borradorListoRef = useRef(false)                  // evita guardar antes de intentar recuperar
+  const claveBorrador = usuarioEmail ? claveBorradorProduccion(usuarioEmail) : null
   const [loading, setLoading] = useState(true)
   const [mostrarForm, setMostrarForm] = useState(false)
   const [guardando, setGuardando] = useState(false)
@@ -1220,6 +1263,49 @@ function Produccion({ puede, onVolver }) {
   const yaRevertidoRef = useRef(false) // true si al editar ya se revirtió lo anterior
 
   useEffect(() => { cargar(); cargarCatalogos() }, [])
+
+  // ── Borrador automático ──
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => setUsuarioEmail(data?.user?.email || 'anonimo')).catch(() => setUsuarioEmail('anonimo'))
+  }, [])
+
+  // Al entrar: si hay un borrador guardado, se recupera y el formulario se abre como se dejó
+  useEffect(() => {
+    if (!claveBorrador) return
+    const restaurar = async () => {
+      try {
+        const raw = localStorage.getItem(claveBorrador)
+        if (!raw) return
+        const b = JSON.parse(raw)
+        if (!b || b.v !== 1 || !Array.isArray(b.cajas) || Date.now() - b.ts > BORRADOR_TTL_MS) { localStorage.removeItem(claveBorrador); return }
+        const cajasListas = await refrescarLotesCajas(b.cajas)
+        if (cajasRef.current.length > 0) return // mientras tanto el usuario ya empezó otra cosa
+        setCajas(cajasListas)
+        setFechaProduccion(b.fechaProduccion || hoyISO())
+        setOperario(b.operario || '')
+        setObservaciones(b.observaciones || '')
+        setMostrarForm(true)
+        setBorradorInfo({ ts: b.ts })
+      } catch { /* un borrador dañado simplemente se ignora */ }
+      finally { borradorListoRef.current = true }
+    }
+    restaurar()
+  }, [claveBorrador])
+
+  // Mientras se llena una producción NUEVA, se guarda sola (sin los lotes disponibles: al volver se consultan de nuevo)
+  useEffect(() => {
+    if (!claveBorrador || !borradorListoRef.current) return
+    if (!mostrarForm || editando) return
+    const hayContenido = cajas.length > 0 || operario || observaciones
+    if (!hayContenido) { try { localStorage.removeItem(claveBorrador) } catch { /* nada */ } return }
+    const t = setTimeout(() => {
+      try {
+        const liviano = cajas.map(c => ({ ...c, productos: c.productos.map(p => ({ ...p, ingredientes: p.ingredientes.map(i => ({ ...i, lotes_disponibles: [] })) })) }))
+        localStorage.setItem(claveBorrador, JSON.stringify({ v: 1, ts: Date.now(), fechaProduccion, operario, observaciones, cajas: liviano }))
+      } catch { /* sin espacio o navegación privada: no se guarda borrador y ya */ }
+    }, 500)
+    return () => clearTimeout(t)
+  }, [cajas, fechaProduccion, operario, observaciones, mostrarForm, editando, claveBorrador])
 
   const cargar = async () => {
     setLoading(true)
@@ -1528,6 +1614,8 @@ function Produccion({ puede, onVolver }) {
 
   // ── Formulario: abrir / cerrar ──
   const resetForm = () => {
+    if (claveBorrador) { try { localStorage.removeItem(claveBorrador) } catch { /* nada */ } }
+    setBorradorInfo(null)
     Object.values(debounceProductoRef.current).forEach(clearTimeout)
     debounceProductoRef.current = {}
     setMostrarForm(false); setCajas([])
@@ -2119,6 +2207,13 @@ function Produccion({ puede, onVolver }) {
       {mostrarForm && (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 24, marginBottom: 20 }}>
           <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 14 }}>{editando ? `✏️ Editando: ${editando.prod.folio}` : 'Nueva producción'}</div>
+
+          {borradorInfo && !editando && (
+            <div style={{ background: '#FFF8EC', border: '1px solid #F0DFB8', borderRadius: 7, padding: '8px 12px', fontSize: 12, color: '#5A4F47', marginBottom: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span>📝 Se recuperó tu borrador ({new Date(borradorInfo.ts).toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}). Los lotes se actualizaron con las existencias de ahora; revisa que todo siga bien antes de registrar.</span>
+              <button onClick={() => { if (window.confirm('¿Descartar el borrador y empezar de cero?')) resetForm() }} style={{ background: 'none', border: '1px solid #DDD8CF', borderRadius: 6, padding: '4px 10px', fontSize: 11, cursor: 'pointer', whiteSpace: 'nowrap' }}>Descartar borrador</button>
+            </div>
+          )}
 
           {editando && (
             <div style={{ background: '#FEF3DC', borderRadius: 7, padding: 10, fontSize: 12, color: '#C07D00', marginBottom: 14 }}>

@@ -188,6 +188,10 @@ const TEXTO_PRECISION = {
   municipio: '⚠️ Solo municipio'
 }
 
+// Saldo que se muestra: el calculado en vivo desde las ventas a crédito y sus abonos
+// (vista clientes_con_saldo). Si la vista no existe todavía, usa el campo guardado.
+const saldoDe = (c) => Number(c?.saldo_calculado ?? c?.saldo_pendiente ?? 0)
+
 export default function Clientes() {
   const [clientes, setClientes] = useState([])
   const [loading, setLoading] = useState(true)
@@ -195,9 +199,11 @@ export default function Clientes() {
   const [filtroTipo, setFiltroTipo] = useState('todos')
   const [guardando, setGuardando] = useState(false)
   const [clienteDetalle, setClienteDetalle] = useState(null)
+  const [editando, setEditando] = useState(null) // cliente que se está editando (null = formulario de cliente nuevo)
   const [edit, setEdit] = useState(null)
   const [ubicando, setUbicando] = useState(false)
   const [aviso, setAviso] = useState('')
+  const [sinVista, setSinVista] = useState(false) // true si la vista clientes_con_saldo no existe en esta base
   // Detecta pantalla táctil — así una ventana de PC angosta no activa el scroll de tabla
   const [isMobile] = useState(() => window.matchMedia('(pointer: coarse)').matches)
   const vacio = {
@@ -212,17 +218,57 @@ export default function Clientes() {
 
   const cargar = async () => {
     setLoading(true)
-    const { data } = await supabase
-      .from('clientes')
+    let { data, error } = await supabase
+      .from('clientes_con_saldo')
       .select('*')
       .order('creado_en')
+    setSinVista(!!error)
+    if (error) {
+      // La vista aún no existe en esta base: se usa la tabla (con el saldo guardado)
+      const res = await supabase.from('clientes').select('*').order('creado_en')
+      data = res.data
+    }
     setClientes(data || [])
     setLoading(false)
   }
 
+  // Siguiente número = el mayor que existe + 1 (contar filas repetía números después de eliminar un cliente)
   const siguienteNumero = async () => {
-    const { data } = await supabase.from('clientes').select('id')
-    return String((data?.length || 0) + 1).padStart(3, '0')
+    const { data } = await supabase.from('clientes').select('codigo_manual')
+    const max = (data || []).reduce((m, c) => Math.max(m, parseInt(c.codigo_manual) || 0), 0)
+    return String(max + 1).padStart(3, '0')
+  }
+
+  const abrirNuevo = () => {
+    setEditando(null)
+    setNuevo(vacio)
+    setMostrarForm(true)
+  }
+
+  const abrirEditar = (c) => {
+    setEditando(c)
+    setNuevo({
+      tipo_cliente: c.tipo_cliente || 'registrado',
+      empresa: c.empresa || '',
+      encargado: c.encargado || '',
+      cedula_nit: c.cedula_nit || '',
+      telefono: c.telefono || '',
+      direccion: c.direccion || '',
+      departamento: c.departamento || 'Antioquia',
+      municipio: c.municipio || '',
+      cumpleanos: c.cumpleanos || '',
+      informacion_adicional: c.informacion_adicional || '',
+      limite_credito: c.limite_credito ?? '',
+      dias_credito: c.dias_credito ?? ''
+    })
+    setMostrarForm(true)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const cerrarForm = () => {
+    setMostrarForm(false)
+    setEditando(null)
+    setNuevo(vacio)
   }
 
   const textoAviso = (p) =>
@@ -236,6 +282,62 @@ export default function Clientes() {
     if (!nuevo.empresa) { alert('El nombre/empresa es obligatorio'); return }
     if (!nuevo.telefono) { alert('El teléfono es obligatorio'); return }
     if (!nuevo.departamento || !nuevo.municipio.trim()) { alert('El departamento y el municipio son obligatorios'); return }
+
+    // ── Edición: actualiza los datos; solo vuelve a ubicar en el mapa si cambió el departamento, municipio o dirección.
+    // No toca el código ni el saldo.
+    if (editando) {
+      setGuardando(true)
+      const municipio = nuevo.municipio.trim()
+      const cambioUbic =
+        (nuevo.direccion || '') !== (editando.direccion || '') ||
+        municipio !== (editando.municipio || '') ||
+        nuevo.departamento !== (editando.departamento || '')
+
+      const cambios = {
+        nombre: nuevo.empresa,
+        tipo_cliente: nuevo.tipo_cliente,
+        empresa: nuevo.empresa,
+        encargado: nuevo.encargado,
+        cedula_nit: nuevo.cedula_nit,
+        telefono: nuevo.telefono,
+        direccion: nuevo.direccion,
+        departamento: nuevo.departamento,
+        municipio,
+        cumpleanos: nuevo.cumpleanos || null,
+        informacion_adicional: nuevo.informacion_adicional,
+        limite_credito: parseFloat(nuevo.limite_credito) || 0,
+        dias_credito: parseInt(nuevo.dias_credito) || 0,
+      }
+      let pu = null
+      if (cambioUbic) {
+        pu = await ubicar(nuevo.direccion, municipio, nuevo.departamento)
+        cambios.latitud = pu ? pu.lat : null
+        cambios.longitud = pu ? pu.lng : null
+        cambios.ubicacion_precision = pu ? pu.precision : null
+      }
+
+      const { error } = await supabase.from('clientes').update(cambios).eq('id', editando.id)
+      if (error) {
+        alert('Error: ' + error.message)
+      } else {
+        const { data: { user } } = await supabase.auth.getUser()
+        await supabase.from('auditoria').insert([{
+          tabla: 'clientes',
+          accion: 'EDICIÓN',
+          descripcion: `${editando.codigo_manual} — ${editando.empresa}${editando.empresa !== nuevo.empresa ? ' → ' + nuevo.empresa : ''}`,
+          datos_anteriores: editando,
+          usuario_email: user?.email || 'desconocido',
+          fecha: new Date().toISOString()
+        }])
+        setAviso(cambioUbic
+          ? textoAviso(pu).replace('Cliente guardado y ubicado', 'Cliente actualizado y ubicado').replace('Cliente guardado, pero', 'Cliente actualizado, pero').replace('El cliente quedó guardado, pero', 'Cliente actualizado, pero')
+          : 'Cliente actualizado.')
+        cerrarForm()
+        cargar()
+      }
+      setGuardando(false)
+      return
+    }
 
     setGuardando(true)
     const numero = await siguienteNumero()
@@ -322,9 +424,17 @@ export default function Clientes() {
     cargar()
   }
 
+  // Primero se elimina y SOLO si salió bien se registra en auditoría
+  // (antes se auditaba antes de borrar: si la base lo rechazaba, quedaba una "eliminación" que no ocurrió).
   const eliminar = async (c) => {
     const confirmar = window.confirm(`¿Estás segura que deseas eliminar a "${c.empresa}"?`)
     if (!confirmar) return
+
+    const { error } = await supabase.from('clientes').delete().eq('id', c.id)
+    if (error) {
+      alert(`No se pudo eliminar a "${c.empresa}": ${error.message}\n\nSi ya tiene ventas registradas no se puede eliminar.`)
+      return
+    }
 
     const { data: { user } } = await supabase.auth.getUser()
     await supabase.from('auditoria').insert([{
@@ -335,13 +445,7 @@ export default function Clientes() {
       usuario_email: user?.email || 'desconocido',
       fecha: new Date().toISOString()
     }])
-
-    const { error } = await supabase.from('clientes').delete().eq('id', c.id)
-    if (error) {
-      alert('Error al eliminar: ' + error.message)
-    } else {
-      cargar()
-    }
+    cargar()
   }
 
   const clientesFiltrados = filtroTipo === 'todos'
@@ -379,7 +483,7 @@ export default function Clientes() {
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>CUMPLEAÑOS</span><br/>{clienteDetalle.cumpleanos || '—'}</div>
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>LÍMITE DE CRÉDITO</span><br/>{clienteDetalle.limite_credito ? '$' + clienteDetalle.limite_credito.toLocaleString() : '—'}</div>
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>DÍAS DE CRÉDITO</span><br/>{clienteDetalle.dias_credito || '—'}</div>
-              <div><span style={{ color: '#9A8E85', fontSize: 11 }}>SALDO PENDIENTE</span><br/>${(clienteDetalle.saldo_pendiente || 0).toLocaleString()}</div>
+              <div><span style={{ color: '#9A8E85', fontSize: 11 }}>SALDO PENDIENTE</span><br/>${saldoDe(clienteDetalle).toLocaleString()}</div>
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>INFORMACIÓN ADICIONAL</span><br/>{clienteDetalle.informacion_adicional || '—'}</div>
             </div>
 
@@ -422,10 +526,16 @@ export default function Clientes() {
             {loading ? '...' : `${clientes.length} clientes registrados`}
           </div>
         </div>
-        <button onClick={() => setMostrarForm(true)} style={{ background: '#B22222', color: '#fff', border: 'none', borderRadius: 7, padding: '9px 18px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+        <button onClick={abrirNuevo} style={{ background: '#B22222', color: '#fff', border: 'none', borderRadius: 7, padding: '9px 18px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
           ＋ Nuevo cliente
         </button>
       </div>
+
+      {sinVista && (
+        <div style={{ background: '#FCEAEA', border: '1px solid #E8B4B4', borderRadius: 8, padding: '10px 14px', marginBottom: 14, fontSize: 13, color: '#B22222' }}>
+          ⚠️ No se encontró la vista <b>clientes_con_saldo</b> en esta base de datos: se muestra el saldo guardado, que puede estar desactualizado. Corre <b>clientes_con_saldo.sql</b> en el SQL Editor de Supabase.
+        </div>
+      )}
 
       {aviso && (
         <div style={{ background: '#FEF3DC', border: '1px solid #E8D3A0', borderRadius: 8, padding: '10px 14px', marginBottom: 14, fontSize: 13, display: 'flex', justifyContent: 'space-between', gap: 10 }}>
@@ -463,7 +573,7 @@ export default function Clientes() {
 
       {mostrarForm && (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 24, marginBottom: 20 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 16 }}>Nuevo cliente</div>
+          <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 16 }}>{editando ? `Editando: ${editando.empresa}` : 'Nuevo cliente'}</div>
 
           <div style={{ background: '#F4F1ED', borderRadius: 8, padding: 14, marginBottom: 14 }}>
             <div style={{ fontSize: 11, color: '#9A8E85', fontWeight: 600, marginBottom: 12 }}>TIPO DE CLIENTE</div>
@@ -546,9 +656,9 @@ export default function Clientes() {
           )}
 
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-            <button onClick={() => setMostrarForm(false)} style={{ padding: '8px 16px', border: '1px solid #DDD8CF', borderRadius: 7, background: 'none', cursor: 'pointer', fontSize: 13 }}>Cancelar</button>
+            <button onClick={cerrarForm} style={{ padding: '8px 16px', border: '1px solid #DDD8CF', borderRadius: 7, background: 'none', cursor: 'pointer', fontSize: 13 }}>Cancelar</button>
             <button onClick={guardar} disabled={guardando} style={{ padding: '8px 16px', background: '#B22222', color: '#fff', border: 'none', borderRadius: 7, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>
-              {guardando ? 'Guardando y ubicando...' : 'Guardar cliente'}
+              {guardando ? 'Guardando y ubicando...' : editando ? 'Actualizar cliente' : 'Guardar cliente'}
             </button>
           </div>
         </div>
@@ -568,7 +678,7 @@ export default function Clientes() {
             <table style={{ width: '100%', ...(isMobile ? { minWidth: 1000 } : {}), borderCollapse: 'collapse' }}>
               <thead>
                 <tr style={{ background: '#F4F1ED' }}>
-                  {['#','Empresa','Encargado','Dirección','Ubicación','Teléfono','Tipo','Crédito','Saldo','Detalle','Eliminar'].map(h => (
+                  {['#','Empresa','Encargado','Dirección','Ubicación','Teléfono','Tipo','Crédito','Saldo','Acciones'].map(h => (
                     <th key={h} style={{ padding: '9px 16px', fontSize: 10, color: '#9A8E85', textAlign: 'left', borderBottom: '1px solid #DDD8CF', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
                   ))}
                 </tr>
@@ -594,11 +704,14 @@ export default function Clientes() {
                       </span>
                     </td>
                     <td style={{ padding: '11px 16px', fontSize: 13, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{c.limite_credito ? '$' + c.limite_credito.toLocaleString() : '—'}</td>
-                    <td style={{ padding: '11px 16px', fontSize: 13, fontFamily: 'monospace', color: c.saldo_pendiente > 0 ? '#B22222' : '#1A9156', whiteSpace: 'nowrap' }}>${(c.saldo_pendiente || 0).toLocaleString()}</td>
+                    <td style={{ padding: '11px 16px', fontSize: 13, fontFamily: 'monospace', color: saldoDe(c) > 0 ? '#B22222' : '#1A9156', whiteSpace: 'nowrap' }}>${saldoDe(c).toLocaleString()}</td>
                     <td style={{ padding: '8px 16px' }}>
                       <div style={{ display: 'flex', gap: 6 }}>
                         <button onClick={() => abrirDetalle(c)} style={{ background: '#E8F0FB', color: '#1A5FA8', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
                           👁️ VER
+                        </button>
+                        <button onClick={() => abrirEditar(c)} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
+                          ✏️
                         </button>
                         <button onClick={() => eliminar(c)} style={{ background: '#FCEAEA', color: '#B22222', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
                           🗑️

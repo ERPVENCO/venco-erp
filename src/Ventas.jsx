@@ -70,6 +70,7 @@ export default function Ventas() {
   const [ventaImprimir, setVentaImprimir] = useState(null)
   const [ventaAEliminar, setVentaAEliminar] = useState(null)
   const [ventaAFacturar, setVentaAFacturar] = useState(null)
+  const [facturando, setFacturando] = useState(false)
   const [datosFactura, setDatosFactura] = useState({ estado: 'contado', metodo_pago: 'efectivo', tipo_cuenta: '' })
   const [filtroTipo, setFiltroTipo] = useState('todos')
   const [items, setItems] = useState([])
@@ -118,6 +119,7 @@ export default function Ventas() {
   // Evitan dobles clics, y llevan el control de la edición (lo que la venta ya consumió)
   const eliminandoRef = useRef(false)
   const guardandoRef = useRef(false)
+  const facturandoRef = useRef(false)
   const addBackRef = useRef({})      // lote_id -> cantidad que la venta en edición ya había consumido
   useEffect(() => { itemsRef.current = items }, [items])
 
@@ -159,16 +161,6 @@ export default function Ventas() {
     if (!data || data.length === 0) return 'GUI-0001'
     const numero = parseInt(data[0].folio.replace('GUI-', '')) + 1
     return `GUI-${String(numero).padStart(4, '0')}`
-  }
-
-  // El folio de ventas/remisiones ahora lo genera guardar_venta dentro de la base (con candado);
-  // este helper solo lo usa facturarRemision, que cambia el folio de una remisión a factura.
-  const siguienteFolio = async (tipo) => {
-    const prefijo = tipo === 'remision' ? 'REM' : 'FAC'
-    const { data } = await supabase.from('ventas').select('folio').like('folio', `${prefijo}%`).order('folio', { ascending: false }).limit(1)
-    if (!data || data.length === 0) return `${prefijo}-0001`
-    const numero = parseInt(data[0].folio.replace(`${prefijo}-`, '')) + 1
-    return `${prefijo}-${String(numero).padStart(4, '0')}`
   }
 
   // ── Lotes por item (FIFO automático, editable) ──
@@ -535,39 +527,25 @@ export default function Ventas() {
     }
   }
 
+  // Convertir remisión en factura: el folio nuevo, el cambio de estado, el ingreso (contado) y el saldo
+  // del cliente (crédito) ocurren en UNA transacción dentro de la base (facturar_remision).
+  // Si alguien la factura dos veces, la segunda falla porque ya no es una remisión pendiente.
   const facturarRemision = async () => {
+    if (facturandoRef.current) return // ignora el 2º clic
+    facturandoRef.current = true
+    setFacturando(true)
     const v = ventaAFacturar
     try {
-      const nuevoFolio = await siguienteFolio('venta')
       const estado = datosFactura.estado
-      const metodo_pago = estado === 'credito' ? null : datosFactura.metodo_pago
+      const res = ok(await supabase.rpc('facturar_remision', {
+        p_venta: v.id,
+        p_estado: estado,
+        p_metodo_pago: estado === 'credito' ? null : datosFactura.metodo_pago,
+        p_tipo_cuenta: datosFactura.tipo_cuenta || null
+      }))
+      const nuevoFolio = res?.folio
+
       const { data: { user } } = await supabase.auth.getUser()
-
-      ok(await supabase.from('ventas').update({
-        folio: nuevoFolio,
-        tipo: 'venta',
-        estado,
-        metodo_pago,
-        tipo_cuenta: datosFactura.tipo_cuenta || null,
-        remision_origen: v.folio
-      }).eq('id', v.id))
-
-      if (estado === 'contado') {
-        ok(await supabase.from('ingresos').insert([{
-          venta_id: v.id,
-          concepto: `Factura ${nuevoFolio} (Remisión ${v.folio}) — ${v.cliente_nombre}`,
-          metodo_pago,
-          monto: v.total
-        }]))
-      }
-
-      if (estado === 'credito') {
-        const { data: clienteActual } = await supabase.from('clientes').select('saldo_pendiente').eq('id', v.cliente_id).single()
-        ok(await supabase.from('clientes').update({
-          saldo_pendiente: (clienteActual?.saldo_pendiente || 0) + v.total
-        }).eq('id', v.cliente_id))
-      }
-
       await supabase.from('auditoria').insert([{
         tabla: 'ventas',
         accion: 'FACTURACIÓN',
@@ -580,9 +558,12 @@ export default function Ventas() {
       setVentaAFacturar(null)
       setDatosFactura({ estado: 'contado', metodo_pago: 'efectivo', tipo_cuenta: '' })
     } catch (e) {
-      alert(`No se pudo facturar ${v.folio}: ${e.message}\nRevisa la remisión antes de reintentar.`)
+      alert(`No se pudo facturar ${v.folio}: ${e.message}\nNo se modificó nada.`)
+    } finally {
+      facturandoRef.current = false
+      setFacturando(false)
+      cargar()
     }
-    cargar()
   }
 
   // ── Eliminar con reversión ──
@@ -872,7 +853,7 @@ export default function Ventas() {
 
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 20 }}>
               <button onClick={() => setVentaAFacturar(null)} style={{ padding: '8px 18px', border: '1px solid #DDD8CF', borderRadius: 7, background: 'none', cursor: 'pointer', fontSize: 13 }}>Cancelar</button>
-              <button onClick={facturarRemision} style={{ padding: '8px 18px', background: '#1A9156', color: '#fff', border: 'none', borderRadius: 7, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>✅ Facturar</button>
+              <button onClick={facturarRemision} disabled={facturando} style={{ padding: '8px 18px', background: facturando ? '#9A8E85' : '#1A9156', color: '#fff', border: 'none', borderRadius: 7, cursor: facturando ? 'not-allowed' : 'pointer', fontSize: 13, fontWeight: 600 }}>{facturando ? 'Facturando...' : '✅ Facturar'}</button>
             </div>
           </div>
         </div>
