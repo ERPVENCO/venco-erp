@@ -98,6 +98,7 @@ export default function CuentasPorPagar({ onVolver }) {
   const [formAbono, setFormAbono] = useState({ monto: "", metodo_pago: "efectivo", cuenta: "", fecha: hoyBogota(), concepto: "" });
 
   const [modalHistorial, setModalHistorial] = useState(null); // cuenta seleccionada
+  const [modalFactura, setModalFactura] = useState(null); // { cuenta, compra, items, abonos }
 
   const [confirmEliminarAbono, setConfirmEliminarAbono] = useState(null); // egreso a eliminar
   const [passwordInput, setPasswordInput] = useState("");
@@ -175,6 +176,17 @@ export default function CuentasPorPagar({ onVolver }) {
     return entradas.length ? entradas[0] : null;
   }, [cuentas]);
 
+  const totalesFiltrados = useMemo(() => {
+    const t = { total: 0, pagado: 0, saldo: 0, pendientes: 0 };
+    cuentasFiltradas.forEach((c) => {
+      t.total += Number(c.total) || 0;
+      t.pagado += Number(c.total_pagado) || 0;
+      t.saldo += Number(c.saldo) || 0;
+      if (c.estado_pago !== "Pagada") t.pendientes += 1;
+    });
+    return t;
+  }, [cuentasFiltradas]);
+
   function abrirAbono(cuenta) {
     setModalAbono(cuenta);
     setFormAbono({
@@ -184,6 +196,22 @@ export default function CuentasPorPagar({ onVolver }) {
       fecha: ahoraBogotaDatetimeLocal(),
       concepto: `Abono factura ${cuenta.folio || cuenta.compra_id.slice(0, 8)}`,
     });
+  }
+
+  async function verFactura(c) {
+    const { data: compra, error: err } = await supabase.from("compras").select("*").eq("id", c.compra_id).single();
+    if (err || !compra) {
+      setError("No se pudo abrir la factura: " + (err?.message || "no se encontró"));
+      return;
+    }
+    // Productos de la compra: si la tabla no existe o falla, simplemente no se muestran
+    let items = [];
+    try {
+      const r = await supabase.from("compra_items").select("*").eq("compra_id", c.compra_id);
+      if (!r.error) items = r.data || [];
+    } catch (e) { /* sin productos */ }
+    const { data: ab } = await supabase.from("egresos").select("*").eq("compra_id", c.compra_id).order("fecha", { ascending: false });
+    setModalFactura({ cuenta: c, compra, items, abonos: ab || [] });
   }
 
   async function guardarAbono(e) {
@@ -321,6 +349,14 @@ export default function CuentasPorPagar({ onVolver }) {
     setConfirmEliminarAbono(null);
   }
 
+  const montoAbono = Number(formAbono.monto) || 0;
+  const saldoDespues = modalAbono ? Number(modalAbono.saldo) - montoAbono : 0;
+  const deudaTotalProveedorModal = modalAbono
+    ? cuentas
+        .filter((c) => c.proveedor_nombre === modalAbono.proveedor_nombre && c.estado_pago !== "Pagada")
+        .reduce((a, c) => a + Number(c.saldo), 0)
+    : 0;
+
   return (
     <div>
       {onVolver && (
@@ -389,6 +425,17 @@ export default function CuentasPorPagar({ onVolver }) {
         />
       </div>
 
+      {filtroProveedor && !cargando && (
+        <div style={{ background: "#FFF8EC", border: "1px solid #F0DFB8", borderRadius: 9, padding: 14, marginBottom: 16 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>Resumen de {filtroProveedor}</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+            <TarjetaResumen titulo="Total que se le debe" valor={formatoCOP(totalesFiltrados.saldo)} color={COLOR_ROJO} />
+            <TarjetaResumen titulo="Facturas pendientes" valor={totalesFiltrados.pendientes} color="#b8860b" />
+            <TarjetaResumen titulo="Ya pagado" valor={formatoCOP(totalesFiltrados.pagado)} color="#1e7e34" />
+          </div>
+        </div>
+      )}
+
       {cargando ? (
         <p>Cargando cuentas por pagar...</p>
       ) : cuentasFiltradas.length === 0 ? (
@@ -445,6 +492,11 @@ export default function CuentasPorPagar({ onVolver }) {
                           Abonar
                         </button>
                       )}
+                      {!esSaldoAnterior(c.folio) && (
+                        <button style={btnMini} onClick={() => verFactura(c)}>
+                          Ver factura
+                        </button>
+                      )}
                       <button
                         style={btnMini}
                         onClick={() => {
@@ -458,9 +510,94 @@ export default function CuentasPorPagar({ onVolver }) {
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr style={{ background: COLOR_FONDO, borderTop: "2px solid #DDD8CF" }}>
+                  <td style={{ ...tdStyle, fontWeight: 700 }} colSpan={3}>
+                    Totales ({cuentasFiltradas.length} {cuentasFiltradas.length === 1 ? "factura" : "facturas"})
+                  </td>
+                  <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700 }}>{formatoCOP(totalesFiltrados.total)}</td>
+                  <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700 }}>{formatoCOP(totalesFiltrados.pagado)}</td>
+                  <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700, color: COLOR_ROJO }}>{formatoCOP(totalesFiltrados.saldo)}</td>
+                  <td style={tdStyle} colSpan={2}></td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </div>
+      )}
+
+      {/* Modal: ver la factura de compra */}
+      {modalFactura && (
+        <ModalFondo onClose={() => setModalFactura(null)}>
+          <div style={{ ...modalStyle, width: 560 }}>
+            <h2 style={{ color: COLOR_ROJO, marginTop: 0 }}>
+              Factura {modalFactura.compra.folio}
+            </h2>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, fontSize: 13, marginBottom: 14 }}>
+              <div><span style={{ color: "#9A8E85", fontSize: 11 }}>PROVEEDOR</span><br /><b>{modalFactura.compra.proveedor_nombre || "—"}</b></div>
+              <div><span style={{ color: "#9A8E85", fontSize: 11 }}>FACTURA DEL PROVEEDOR</span><br />{modalFactura.compra.factura_proveedor || "—"}</div>
+              <div><span style={{ color: "#9A8E85", fontSize: 11 }}>FECHA DE COMPRA</span><br />{modalFactura.compra.fecha_compra || "—"}</div>
+              <div><span style={{ color: "#9A8E85", fontSize: 11 }}>ESTADO</span><br /><b style={{ color: colorEstado[modalFactura.cuenta.estado_pago] || "#555" }}>{modalFactura.cuenta.estado_pago}</b></div>
+              <div><span style={{ color: "#9A8E85", fontSize: 11 }}>SUBTOTAL</span><br />{formatoCOP(modalFactura.compra.subtotal)}</div>
+              <div><span style={{ color: "#9A8E85", fontSize: 11 }}>DESCUENTO</span><br />{formatoCOP(modalFactura.compra.descuento)}</div>
+              <div><span style={{ color: "#9A8E85", fontSize: 11 }}>TOTAL</span><br /><b>{formatoCOP(modalFactura.compra.total)}</b></div>
+              <div><span style={{ color: "#9A8E85", fontSize: 11 }}>SE DEBE</span><br /><b style={{ color: COLOR_ROJO }}>{formatoCOP(modalFactura.cuenta.saldo)}</b></div>
+            </div>
+
+            {modalFactura.items.length > 0 && (
+              <div style={{ marginBottom: 14, overflowX: "auto" }}>
+                <div style={{ fontSize: 11, color: "#9A8E85", fontWeight: 600, marginBottom: 6 }}>PRODUCTOS</div>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ background: "#fff" }}>
+                      {["Producto", "Cantidad", "Precio", "Subtotal"].map((h) => (
+                        <th key={h} style={{ padding: "6px 8px", fontSize: 10, color: "#9A8E85", textAlign: "left", borderBottom: "1px solid #DDD8CF", whiteSpace: "nowrap" }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {modalFactura.items.map((it, i) => {
+                      const precio = it.precio_unitario ?? it.costo_unitario;
+                      const sub = it.subtotal ?? it.total;
+                      return (
+                        <tr key={it.id || i} style={{ borderBottom: "1px solid #eee" }}>
+                          <td style={{ padding: "6px 8px" }}>{it.nombre_producto || it.nombre || it.producto_nombre || it.descripcion || "—"}</td>
+                          <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{it.cantidad ?? "—"} {it.unidad || ""}</td>
+                          <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{precio != null ? formatoCOP(precio) : "—"}</td>
+                          <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{sub != null ? formatoCOP(sub) : "—"}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {modalFactura.abonos.length > 0 && (
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 11, color: "#9A8E85", fontWeight: 600, marginBottom: 6 }}>ABONOS / PAGOS</div>
+                {modalFactura.abonos.map((g) => (
+                  <div key={g.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, padding: "4px 0", borderBottom: "1px solid #f0f0f0" }}>
+                    <span style={{ color: "#777" }}>{formatoFechaHora(g.fecha)} · {g.metodo_pago}</span>
+                    <b>{formatoCOP(g.monto)}</b>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {modalFactura.compra.observaciones && (
+              <div style={{ fontSize: 13, color: "#777" }}>
+                <span style={{ fontSize: 11 }}>OBSERVACIONES</span><br />{modalFactura.compra.observaciones}
+              </div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 16 }}>
+              <button style={btnSecundario} onClick={() => setModalFactura(null)}>
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </ModalFondo>
       )}
 
       {/* Modal: registrar saldo anterior */}
@@ -537,11 +674,35 @@ export default function CuentasPorPagar({ onVolver }) {
         <ModalFondo onClose={() => setModalAbono(null)}>
           <form onSubmit={guardarAbono} style={modalStyle}>
             <h2 style={{ color: COLOR_ROJO, marginTop: 0 }}>Registrar abono</h2>
-            <p style={{ color: "#555", fontSize: 14 }}>
+            <p style={{ color: "#555", fontSize: 14, margin: "0 0 10px" }}>
               {modalAbono.proveedor_nombre} — Folio {modalAbono.folio}
-              <br />
-              Saldo pendiente: <strong>{formatoCOP(modalAbono.saldo)}</strong>
             </p>
+            <div style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, padding: 12, marginBottom: 14, fontSize: 13 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span style={{ color: "#777" }}>Total de la factura</span>
+                <span>{formatoCOP(modalAbono.total)}</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span style={{ color: "#777" }}>Ya pagado</span>
+                <span style={{ color: "#1e7e34" }}>{formatoCOP(modalAbono.total_pagado)}</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, borderTop: "1px solid #eee", paddingTop: 6, marginTop: 6 }}>
+                <span>Se debe en esta factura</span>
+                <span style={{ color: COLOR_ROJO }}>{formatoCOP(modalAbono.saldo)}</span>
+              </div>
+              {montoAbono > 0 && (
+                <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginTop: 6 }}>
+                  <span>{saldoDespues < 0 ? "Abono mayor al saldo por" : "Quedaría debiendo"}</span>
+                  <span style={{ color: saldoDespues <= 0 ? "#1e7e34" : "#b8860b" }}>{formatoCOP(Math.abs(saldoDespues))}</span>
+                </div>
+              )}
+              {deudaTotalProveedorModal !== Number(modalAbono.saldo) && (
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#777", marginTop: 8 }}>
+                  <span>Deuda total con el proveedor (todas sus facturas)</span>
+                  <span>{formatoCOP(deudaTotalProveedorModal)}</span>
+                </div>
+              )}
+            </div>
 
             <CampoForm label="Monto del abono">
               <input

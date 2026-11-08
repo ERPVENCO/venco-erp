@@ -15,6 +15,7 @@ import ReportesHome from './reportes/ReportesHome'
 import Login from './Login'
 import InstalarApp from './InstalarApp'
 import Empleados from './Empleados'
+import ControlInventarios from './ControlInventarios'
 import VozAsistente from './VozAsistente'
 import { publicarRecepcionVoz, emitirComandoVoz, solicitarAperturaRecepcion } from './vozBus'
 
@@ -51,6 +52,7 @@ const ALIAS_VOZ = {
   empleados: ['personal'],
   reportes: ['informes'],
   calidad: ['recepción', 'recibir', 'recibo'],
+  control_inventarios: ['reajuste', 'reajustes', 'ajuste de inventario'],
 }
 
 // Filtra el menú según el rol, y quita separadores que se
@@ -268,6 +270,7 @@ export default function App() {
     { separador: 'INVENTARIO' },
     { id: 'materia_prima', nombre: 'Materia Prima', icon: '🧂' },
     { id: 'producto_terminado', nombre: 'Producto Terminado', icon: '🌭' },
+    { id: 'control_inventarios', nombre: 'Control de Inventarios', icon: '🗂️' },
 
     { separador: 'VENTAS' },
     { id: 'ventas', nombre: 'Ventas', icon: '🛒' },
@@ -341,6 +344,7 @@ export default function App() {
       {moduloActivo === 'vendedores' && <Vendedores />}
       {moduloActivo === 'reportes' && <ReportesHome />}
       {moduloActivo === 'calidad' && <Calidad />}
+      {moduloActivo === 'control_inventarios' && <ControlInventarios esGerencia={rol === 'admin'} />}
     </>
   )
   if (moduloActivo === 'reportes') {

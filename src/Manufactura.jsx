@@ -100,45 +100,52 @@ const recalcularBatch = async (batchId) => {
 
 // REPARTO_INICIO
 // Reparte FIFO los lotes entre TODOS los productos de la orden, en orden, contando lo que ya tomaron los anteriores.
-// - Lo que el usuario cambió a mano (ing.manual) o la receta libre se respeta y se reserva primero.
-// - Lo automático se recalcula: si el lote 1 se acaba, el siguiente producto (o el mismo) pasa al lote 2.
+// - Lo que el usuario cambió a mano (ing.manual) se respeta y se reserva primero.
+// - Todo lo demás (receta fija Y receta libre) se recalcula: si el lote 1 se acaba, pasa al lote 2.
 const repartirLotesFIFO = (cajas) => {
   const reservado = {} // lote_id -> cantidad ya comprometida en esta orden
   const sumar = (id, v) => { reservado[id] = (reservado[id] || 0) + v }
 
   for (const c of cajas) for (const p of c.productos) for (const ing of p.ingredientes) {
-    if (p.receta_tipo === 'libre' || ing.manual) {
+    if (ing.manual) {
       for (const lu of ing.lotes_usados) if (lu.lote_id) sumar(lu.lote_id, parseFloat(lu.cantidad_usada) || 0)
     }
   }
 
   return cajas.map(c => ({
     ...c,
-    productos: c.productos.map(p => {
-      if (p.receta_tipo === 'libre') return p
-      return {
-        ...p,
-        ingredientes: p.ingredientes.map(ing => {
-          if (ing.manual) return ing
-          let resto = parseFloat(ing.cantidad_requerida) || 0
-          const usados = []
-          for (const l of ing.lotes_disponibles || []) {
-            if (resto <= 0.00001) break
-            const total = parseFloat(l.cantidad_actual) || 0
-            const libre = total - (reservado[l.id] || 0)
-            if (libre <= 0.00001) continue
-            const usar = Math.min(libre, resto)
-            usados.push({ lote_id: l.id, codigo_lote: l.codigo_lote, cantidad_usada: parseFloat(usar.toFixed(4)), disponible: total })
-            sumar(l.id, usar)
-            resto -= usar
-          }
-          return { ...ing, lotes_usados: usados }
-        })
-      }
-    })
+    productos: c.productos.map(p => ({
+      ...p,
+      ingredientes: p.ingredientes.map(ing => {
+        if (ing.manual) return ing
+        let resto = parseFloat(ing.cantidad_requerida) || 0
+        const usados = []
+        for (const l of ing.lotes_disponibles || []) {
+          if (resto <= 0.00001) break
+          const total = parseFloat(l.cantidad_actual) || 0
+          const libre = total - (reservado[l.id] || 0)
+          if (libre <= 0.00001) continue
+          const usar = Math.min(libre, resto)
+          usados.push({ lote_id: l.id, codigo_lote: l.codigo_lote, cantidad_usada: parseFloat(usar.toFixed(4)), disponible: total })
+          sumar(l.id, usar)
+          resto -= usar
+        }
+        return { ...ing, lotes_usados: usados }
+      })
+    }))
   }))
 }
 // REPARTO_FIN
+
+// Cambia UN ingrediente sin mutar el estado
+const mapIng = (cajas, cajaIdx, prodIdx, ingIdx, fn) =>
+  cajas.map((c, ci) => ci !== cajaIdx ? c : {
+    ...c,
+    productos: c.productos.map((p, pi) => pi !== prodIdx ? p : {
+      ...p,
+      ingredientes: p.ingredientes.map((ing, ii) => ii !== ingIdx ? ing : fn(ing))
+    })
+  })
 
 // BORRADOR_INICIO
 // Borrador automático del formulario de Producción: vive en el navegador, es por usuario y caduca a los 7 días.
@@ -1435,9 +1442,39 @@ function Produccion({ puede, onVolver }) {
     const p = caja?.productos?.[prodIdx]
     if (!p) return
     const { producto_id, cantidad_producida, receta_tipo } = p
+    if (!producto_id) return
 
-    // La receta libre nunca se autocompleta
-    if (!producto_id || receta_tipo !== 'fija') return
+    // RECETA LIBRE: solo la familia tocineta lleva empaque obligatorio, ligado a las unidades producidas
+    if (receta_tipo === 'libre') {
+      if (!esFamiliaTocineta(productos.find(x => x.id === producto_id))) return
+      const todos = await calcularIngredientes(producto_id, cantidad_producida)
+      const empaquesReceta = todos.filter(i => i.categoria_mp === 'empaques').map(i => ({ ...i, autoEmpaque: true }))
+      const unidades = parseFloat(cantidad_producida) || 0
+      setCajas(prev => {
+        const pVigente = prev[cajaIdx]?.productos?.[prodIdx]
+        if (!pVigente || pVigente.producto_id !== producto_id || pVigente.cantidad_producida !== cantidad_producida) return prev
+        let empaques = empaquesReceta
+        if (empaques.length === 0) {
+          // El producto aún no tiene empaque guardado: 1 empaque por unidad producida; se elige una vez y queda guardado
+          const previo = pVigente.ingredientes.find(i => i.autoEmpaque && i.empaqueLibre)
+          empaques = [previo
+            ? { ...previo, cantidad_requerida: unidades, manual: false }
+            : { materia_prima_id: '', nombre: '', tipo_inventario: 'materia_prima', categoria_mp: 'empaques', unidad_receta: 'und', cantidad_receta: 1, cantidad_requerida: unidades, stock_actual: 0, lotes_disponibles: [], lotes_usados: [], autoEmpaque: true, empaqueLibre: true }]
+        }
+        // Lo que el usuario eligió a mano (materias primas) se conserva; el empaque se recalcula con las unidades
+        const conservar = pVigente.ingredientes.filter(i => !i.autoEmpaque && i.categoria_mp !== 'empaques')
+        const updated = [...prev]
+        const cajaCopy = { ...updated[cajaIdx] }
+        const productosCaja = [...cajaCopy.productos]
+        productosCaja[prodIdx] = { ...pVigente, ingredientes: [...empaques, ...conservar] }
+        cajaCopy.productos = productosCaja
+        updated[cajaIdx] = cajaCopy
+        return repartirLotesFIFO(updated)
+      })
+      return
+    }
+
+    if (receta_tipo !== 'fija') return
 
     const ingredientes = await calcularIngredientes(producto_id, cantidad_producida)
 
@@ -1484,74 +1521,101 @@ function Produccion({ puede, onVolver }) {
     setCajas(repartirLotesFIFO(updated))
   }
 
-  // ── Receta libre: agregar/editar/quitar materias primas a mano ──
-  // El picker usa `materialesLibres` (materia prima + empaques),
-  // no `subproductos` (que solo tiene materia prima real, para los
-  // selectores de subproducto/recorte/sobrante de la caja).
+  // ── Receta libre: la materia prima y la cantidad son libres; los lotes se asignan solos por FIFO (editables) ──
   const agregarMateriaPrimaLibre = (cajaIdx, prodIdx) => {
-    const updated = [...cajas]
-    updated[cajaIdx].productos[prodIdx].ingredientes.push({
+    const nuevo = {
       materia_prima_id: '', nombre: '', tipo_inventario: 'materia_prima', categoria_mp: 'materia_prima',
       unidad_receta: 'kg', cantidad_receta: null, cantidad_requerida: '',
-      stock_actual: 0, lotes_disponibles: [], lotes_usados: []
-    })
-    setCajas(updated)
+      stock_actual: 0, lotes_disponibles: [], lotes_usados: [], manual: false
+    }
+    setCajas(prev => prev.map((c, ci) => ci !== cajaIdx ? c : {
+      ...c,
+      productos: c.productos.map((p, pi) => pi !== prodIdx ? p : { ...p, ingredientes: [...p.ingredientes, nuevo] })
+    }))
   }
 
   const actualizarMateriaPrimaLibre = async (cajaIdx, prodIdx, ingIdx, campo, valor) => {
     if (campo === 'materia_prima_id') {
       const mp = materialesLibres.find(s => s.id === valor)
-      setCajas(prev => {
-        const updated = [...prev]
-        const ing = updated[cajaIdx].productos[prodIdx].ingredientes[ingIdx]
-        ing.materia_prima_id = valor
-        ing.nombre = mp?.nombre || ''
-        ing.unidad_receta = mp?.unidad || 'kg'
-        ing.categoria_mp = mp?.categoria_mp || 'materia_prima'
-        ing.stock_actual = mp?.stock_actual || 0
-        ing.lotes_usados = []
-        ing.lotes_disponibles = []
-        return updated
-      })
+      setCajas(prev => repartirLotesFIFO(mapIng(prev, cajaIdx, prodIdx, ingIdx, ing => ({
+        ...ing,
+        materia_prima_id: valor,
+        nombre: mp?.nombre || '',
+        unidad_receta: mp?.unidad || 'kg',
+        categoria_mp: mp?.categoria_mp || 'materia_prima',
+        stock_actual: mp?.stock_actual || 0,
+        lotes_usados: [], lotes_disponibles: [], manual: false
+      }))))
       if (valor) {
         const lotes = await fetchLotesDisponibles(valor, addBackRef.current)
-        // Actualización funcional: lee el estado más reciente, no una copia
-        // vieja de antes del await — evita pisar cambios hechos mientras
-        // tanto en otras cajas/productos.
-        setCajas(prev => {
-          const updated = [...prev]
-          updated[cajaIdx].productos[prodIdx].ingredientes[ingIdx].lotes_disponibles = lotes
-          return updated
-        })
+        // Se leen los lotes y se reparte FIFO de inmediato con la cantidad que ya haya escrito el usuario
+        setCajas(prev => repartirLotesFIFO(mapIng(prev, cajaIdx, prodIdx, ingIdx,
+          ing => ing.materia_prima_id === valor ? { ...ing, lotes_disponibles: lotes } : ing)))
       }
       return
     }
 
-    setCajas(prev => {
-      const updated = [...prev]
-      updated[cajaIdx].productos[prodIdx].ingredientes[ingIdx][campo] = valor
-      return updated
-    })
+    if (campo === 'cantidad_requerida') {
+      setCajas(prev => repartirLotesFIFO(mapIng(prev, cajaIdx, prodIdx, ingIdx, ing => {
+        const nuevo = { ...ing, cantidad_requerida: valor }
+        // Si ya eligió UN lote a mano, se respeta ese lote y solo se ajusta su cantidad
+        if (ing.manual && ing.lotes_usados.length === 1) nuevo.lotes_usados = [{ ...ing.lotes_usados[0], cantidad_usada: valor }]
+        return nuevo
+      })))
+      return
+    }
+
+    setCajas(prev => mapIng(prev, cajaIdx, prodIdx, ingIdx, ing => ({ ...ing, [campo]: valor })))
   }
 
   const eliminarMateriaPrimaLibre = (cajaIdx, prodIdx, ingIdx) => {
-    const updated = [...cajas]
-    updated[cajaIdx].productos[prodIdx].ingredientes = updated[cajaIdx].productos[prodIdx].ingredientes.filter((_, i) => i !== ingIdx)
-    setCajas(updated)
+    setCajas(prev => repartirLotesFIFO(prev.map((c, ci) => ci !== cajaIdx ? c : {
+      ...c,
+      productos: c.productos.map((p, pi) => pi !== prodIdx ? p : { ...p, ingredientes: p.ingredientes.filter((_, i) => i !== ingIdx) })
+    })))
+  }
+
+  // Receta libre de tocineta: se elige el empaque una vez; cantidad = unidades producidas; lotes por FIFO (editables)
+  const elegirEmpaqueLibre = async (cajaIdx, prodIdx, ingIdx, valor) => {
+    const mp = materialesLibres.find(s => s.id === valor)
+    setCajas(prev => repartirLotesFIFO(mapIng(prev, cajaIdx, prodIdx, ingIdx, ing => ({
+      ...ing,
+      materia_prima_id: valor,
+      nombre: mp?.nombre || '',
+      unidad_receta: mp?.unidad || 'und',
+      categoria_mp: 'empaques',
+      stock_actual: mp?.stock_actual || 0,
+      lotes_usados: [], lotes_disponibles: [], manual: false,
+      empaqueElegido: !!valor
+    }))))
+    if (valor) {
+      const lotes = await fetchLotesDisponibles(valor, addBackRef.current)
+      setCajas(prev => repartirLotesFIFO(mapIng(prev, cajaIdx, prodIdx, ingIdx,
+        ing => ing.materia_prima_id === valor ? { ...ing, lotes_disponibles: lotes } : ing)))
+    }
   }
 
   const esEmpaqueOInsumo = (categoria) => categoria === 'insumos' || categoria === 'empaques'
   const consumoMPProducto = (producto) => producto.ingredientes.filter(i => !esEmpaqueOInsumo(i.categoria_mp)).reduce((s, i) => s + (parseFloat(i.cantidad_requerida) || 0), 0)
   const fmtNum = (n) => (parseFloat(n) || 0).toLocaleString('es-CO', { maximumFractionDigits: 2 })
 
-  // Agrupa materialesLibres por categoria_mp para mostrar optgroups en el
-  // selector de receta libre (Materia Prima / Empaques)
-  const materialesPorCategoria = materialesLibres.reduce((acc, mp) => {
+  // Agrupa una lista de materiales por categoria_mp para mostrar optgroups en el selector de receta libre
+  const agruparMateriales = (lista) => lista.reduce((acc, mp) => {
     const cat = mp.categoria_mp || 'materia_prima'
     if (!acc[cat]) acc[cat] = []
     acc[cat].push(mp)
     return acc
   }, {})
+
+  // Receta libre de la familia tocineta: el empaque es obligatorio y se carga solo
+  const esTocinetaLibre = (p) => p.receta_tipo === 'libre' && esFamiliaTocineta(productos.find(x => x.id === p.producto_id))
+  // Una línea es "empaque/insumo de receta" si viene de la receta fija, o es un empaque automático de una receta libre
+  const esLineaEmpaque = (p, ing) => p.receta_tipo === 'libre' ? !!ing.autoEmpaque : esEmpaqueOInsumo(ing.categoria_mp)
+  // En receta libre de tocineta el empaque va aparte (automático): el selector libre ofrece solo materia prima
+  const opcionesLibres = (p) =>
+    (esTocinetaLibre(p) && !p.ingredientes.some(i => !i.autoEmpaque && i.categoria_mp === 'empaques'))
+      ? materialesLibres.filter(m => m.categoria_mp !== 'empaques')
+      : materialesLibres
   const etiquetaCategoria = (cat) => cat === 'materia_prima' ? 'MATERIA PRIMA' : cat === 'insumos' ? 'INSUMOS' : cat === 'empaques' ? 'EMPAQUES' : cat.toUpperCase()
 
   const calcularBalanceCaja = (caja) => {
@@ -1816,6 +1880,18 @@ function Produccion({ puede, onVolver }) {
           return
         }
 
+        if (p.receta_tipo === 'libre' && p.ingredientes.filter(i => !i.autoEmpaque).length === 0) {
+          alert(`Agrega al menos una materia prima usada para: ${p.nombre_producto}`)
+          return
+        }
+        if (esTocinetaLibre(p)) {
+          const emp = p.ingredientes.filter(i => i.categoria_mp === 'empaques')
+          if (emp.length === 0 || emp.some(i => !i.materia_prima_id)) {
+            alert(`${p.nombre_producto} es de la familia tocineta: selecciona el empaque (es obligatorio).`)
+            return
+          }
+        }
+
         for (const ing of p.ingredientes) {
           if (!ing.materia_prima_id) { alert(`Selecciona la materia prima en ${p.nombre_producto}`); return }
           const totalUsado = ing.lotes_usados.reduce((s, l) => s + (parseFloat(l.cantidad_usada) || 0), 0)
@@ -2058,6 +2134,18 @@ function Produccion({ puede, onVolver }) {
 
       // Si el batch ya estaba cerrado (edición), se reparte de nuevo su costo con las producciones actuales
       await recalcularBatch(batchVinc)
+
+      // Empaque elegido a mano en un producto de receta libre (tocineta): queda guardado en el producto para la próxima vez
+      try {
+        for (const caja of cajas) for (const p of caja.productos) for (const ing of p.ingredientes) {
+          if (!ing.empaqueElegido || !ing.materia_prima_id) continue
+          const { data: ya } = await supabase.from('producto_ingredientes').select('materia_prima_id')
+            .eq('producto_id', p.producto_id).eq('materia_prima_id', ing.materia_prima_id).limit(1)
+          if (!ya || ya.length === 0) {
+            await supabase.from('producto_ingredientes').insert([{ producto_id: p.producto_id, materia_prima_id: ing.materia_prima_id, cantidad: 1, unidad: ing.unidad_receta }])
+          }
+        }
+      } catch { /* si no se pudo guardar, la próxima vez se vuelve a elegir */ }
 
       if (editando) {
         await supabase.from('auditoria').insert([{
@@ -2348,13 +2436,14 @@ function Produccion({ puede, onVolver }) {
                         {p.producto_id && p.receta_tipo === 'libre' && (
                           <div style={{ background: '#fff', borderRadius: 7, padding: 12, marginBottom: 10 }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                              <div style={{ fontSize: 10, color: '#C07D00', fontWeight: 600 }}>🥩 MATERIAS PRIMAS USADAS (receta libre — regístralas para esta producción)</div>
+                              <div style={{ fontSize: 10, color: '#C07D00', fontWeight: 600 }}>🥩 MATERIAS PRIMAS USADAS (receta libre — eliges la materia prima y la cantidad; los lotes se asignan solos por FIFO)</div>
                               <button onClick={() => agregarMateriaPrimaLibre(cajaIdx, prodIdx)} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}>＋ Materia prima</button>
                             </div>
-                            {p.ingredientes.length === 0 && (
+                            {p.ingredientes.filter(i => !i.autoEmpaque).length === 0 && (
                               <div style={{ fontSize: 12, color: '#9A8E85', textAlign: 'center', padding: 8 }}>Agrega al menos una materia prima usada</div>
                             )}
                             {p.ingredientes.map((ing, ingIdx) => {
+                              if (ing.autoEmpaque) return null
                               const totalUsado = ing.lotes_usados.reduce((s, l) => s + (parseFloat(l.cantidad_usada) || 0), 0)
                               const cantReq = parseFloat(ing.cantidad_requerida) || 0
                               const okTotal = Math.abs(totalUsado - cantReq) < 0.001
@@ -2364,7 +2453,7 @@ function Produccion({ puede, onVolver }) {
                                     <div><label style={lbl}>MATERIA PRIMA / EMPAQUE</label>
                                       <select value={ing.materia_prima_id} onChange={e => actualizarMateriaPrimaLibre(cajaIdx, prodIdx, ingIdx, 'materia_prima_id', e.target.value)} style={inp}>
                                         <option value="">Selecciona...</option>
-                                        {Object.entries(materialesPorCategoria).map(([cat, items]) => (
+                                        {Object.entries(agruparMateriales(opcionesLibres(p))).map(([cat, items]) => (
                                           <optgroup key={cat} label={etiquetaCategoria(cat)}>
                                             {items.map(mp => <option key={mp.id} value={mp.id}>{mp.codigo} — {mp.nombre} (Stock: {fmtNum(mp.stock_actual)} {mp.unidad})</option>)}
                                           </optgroup>
@@ -2405,39 +2494,53 @@ function Produccion({ puede, onVolver }) {
                           </div>
                         )}
 
-                        {p.ingredientes.filter(i => esEmpaqueOInsumo(i.categoria_mp)).length > 0 && (
+                        {p.ingredientes.some(i => esLineaEmpaque(p, i)) && (
                           <div style={{ background: '#fff', borderRadius: 7, padding: 12, marginBottom: 10 }}>
                             <div style={{ fontSize: 10, color: '#9A8E85', fontWeight: 600, marginBottom: 8 }}>📦 EMPAQUES / INSUMOS</div>
                             {p.ingredientes.map((ing, ingIdx) => {
-                              if (!esEmpaqueOInsumo(ing.categoria_mp)) return null
+                              if (!esLineaEmpaque(p, ing)) return null
                               const totalUsado = ing.lotes_usados.reduce((s, l) => s + (parseFloat(l.cantidad_usada) || 0), 0)
                               const okTotal = Math.abs(totalUsado - ing.cantidad_requerida) < 0.001
                               return (
-                                <div key={ingIdx} style={{ background: '#F4F1ED', borderRadius: 7, padding: 12, marginBottom: 8, border: `1px solid ${okTotal ? '#DDD8CF' : '#F5C2C2'}` }}>
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                                    <div>
-                                      <span style={{ fontWeight: 600, fontSize: 13 }}>{ing.nombre}</span>
-                                      <span style={{ fontSize: 11, color: '#9A8E85', marginLeft: 10 }}>Requerido: <b style={{ color: '#1A5FA8' }}>{fmtNum(ing.cantidad_requerida)} {ing.unidad_receta}</b></span>
+                                <div key={ingIdx} style={{ background: '#F4F1ED', borderRadius: 7, padding: 12, marginBottom: 8, border: `1px solid ${okTotal || !ing.materia_prima_id ? '#DDD8CF' : '#F5C2C2'}` }}>
+                                  {ing.empaqueLibre && (
+                                    <div style={{ marginBottom: ing.materia_prima_id ? 10 : 0 }}>
+                                      <label style={lbl}>EMPAQUE * <span style={{ fontSize: 9, color: '#9A8E85' }}>(1 por unidad producida: {fmtNum(ing.cantidad_requerida)}; queda guardado para este producto)</span></label>
+                                      <select value={ing.materia_prima_id} onChange={e => elegirEmpaqueLibre(cajaIdx, prodIdx, ingIdx, e.target.value)} style={inp}>
+                                        <option value="">Selecciona el empaque...</option>
+                                        {materialesLibres.filter(m => m.categoria_mp === 'empaques').map(mp => <option key={mp.id} value={mp.id}>{mp.codigo} — {mp.nombre} (Stock: {fmtNum(mp.stock_actual)} {mp.unidad})</option>)}
+                                      </select>
+                                      {p.unidad_producto !== 'und' && <div style={{ fontSize: 11, color: '#C07D00', marginTop: 4 }}>⚠️ La unidad de producción es {p.unidad_producto}: el empaque se calcula 1 por cada {p.unidad_producto}. Revisa que sea correcto.</div>}
                                     </div>
-                                    <button onClick={() => agregarLoteIngrediente(cajaIdx, prodIdx, ingIdx)} style={{ background: '#E8F0FB', color: '#1A5FA8', border: 'none', borderRadius: 6, padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}>＋ Lote</button>
-                                  </div>
-                                  {ing.lotes_usados.map((lu, loteIdx) => (
-                                    <div key={loteIdx} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr auto', gap: 8, alignItems: 'end', marginBottom: 6 }}>
-                                      <div><label style={lbl}>LOTE <span style={{ fontSize: 9, color: '#9A8E85' }}>(editable — por defecto toma el siguiente disponible)</span></label>
-                                        <select value={lu.lote_id} onChange={e => actualizarLoteIngrediente(cajaIdx, prodIdx, ingIdx, loteIdx, 'lote_id', e.target.value)} style={inp}>
-                                          <option value="">Selecciona lote...</option>
-                                          {ing.lotes_disponibles.map(l => <option key={l.id} value={l.id}>{l.codigo_lote} — Disp: {fmtNum(l.cantidad_actual)} {ing.unidad_receta}</option>)}
-                                        </select>
+                                  )}
+                                  {ing.materia_prima_id && (
+                                    <>
+                                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                                        <div>
+                                          <span style={{ fontWeight: 600, fontSize: 13 }}>{ing.nombre}</span>
+                                          <span style={{ fontSize: 11, color: '#9A8E85', marginLeft: 10 }}>Requerido: <b style={{ color: '#1A5FA8' }}>{fmtNum(ing.cantidad_requerida)} {ing.unidad_receta}</b></span>
+                                        </div>
+                                        <button onClick={() => agregarLoteIngrediente(cajaIdx, prodIdx, ingIdx)} style={{ background: '#E8F0FB', color: '#1A5FA8', border: 'none', borderRadius: 6, padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}>＋ Lote</button>
                                       </div>
-                                      <div><label style={lbl}>CANTIDAD ({ing.unidad_receta})</label>
-                                        <input type="number" value={lu.cantidad_usada} disabled style={{ ...inp, opacity: 0.6, cursor: 'not-allowed' }} />
+                                      {ing.lotes_usados.map((lu, loteIdx) => (
+                                        <div key={loteIdx} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr auto', gap: 8, alignItems: 'end', marginBottom: 6 }}>
+                                          <div><label style={lbl}>LOTE <span style={{ fontSize: 9, color: '#9A8E85' }}>(editable — por defecto toma el siguiente disponible)</span></label>
+                                            <select value={lu.lote_id} onChange={e => actualizarLoteIngrediente(cajaIdx, prodIdx, ingIdx, loteIdx, 'lote_id', e.target.value)} style={inp}>
+                                              <option value="">Selecciona lote...</option>
+                                              {ing.lotes_disponibles.map(l => <option key={l.id} value={l.id}>{l.codigo_lote} — Disp: {fmtNum(l.cantidad_actual)} {ing.unidad_receta}</option>)}
+                                            </select>
+                                          </div>
+                                          <div><label style={lbl}>CANTIDAD ({ing.unidad_receta})</label>
+                                            <input type="number" value={lu.cantidad_usada} disabled style={{ ...inp, opacity: 0.6, cursor: 'not-allowed' }} />
+                                          </div>
+                                          <button onClick={() => eliminarLoteIngrediente(cajaIdx, prodIdx, ingIdx, loteIdx)} style={{ padding: '8px 9px', background: '#FCEAEA', color: '#B22222', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 13, marginBottom: 1 }}>✕</button>
+                                        </div>
+                                      ))}
+                                      <div style={{ fontSize: 11, marginTop: 4, color: '#9A8E85' }}>
+                                        Total: <b style={{ color: okTotal ? '#1A9156' : '#B22222' }}>{fmtNum(totalUsado)} {ing.unidad_receta}</b> / {fmtNum(ing.cantidad_requerida)} {ing.unidad_receta} {okTotal && <span style={{ color: '#1A9156' }}>✓</span>}
                                       </div>
-                                      <button onClick={() => eliminarLoteIngrediente(cajaIdx, prodIdx, ingIdx, loteIdx)} style={{ padding: '8px 9px', background: '#FCEAEA', color: '#B22222', border: 'none', borderRadius: 6, cursor: 'pointer', fontSize: 13, marginBottom: 1 }}>✕</button>
-                                    </div>
-                                  ))}
-                                  <div style={{ fontSize: 11, marginTop: 4, color: '#9A8E85' }}>
-                                    Total: <b style={{ color: okTotal ? '#1A9156' : '#B22222' }}>{fmtNum(totalUsado)} {ing.unidad_receta}</b> / {fmtNum(ing.cantidad_requerida)} {ing.unidad_receta} {okTotal && <span style={{ color: '#1A9156' }}>✓</span>}
-                                  </div>
+                                    </>
+                                  )}
                                 </div>
                               )
                             })}

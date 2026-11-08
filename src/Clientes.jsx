@@ -40,6 +40,48 @@ const MUNICIPIOS_ANTIOQUIA = [
 
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms))
 
+const normTxt = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+const esMedellin = (m) => normTxt(m) === 'MEDELLIN'
+// "LA AMERICA" -> "La America", "SAN JAVIER" -> "San Javier"
+const bonito = (t) => String(t || '').toLowerCase().replace(/(^|\s)([a-záéíóúñü])/g, (x, a, b) => a + b.toUpperCase()).replace(/(?<=\s)(De|Del|La|Las|Los|El|Y)\b/g, (w) => w.toLowerCase())
+
+// ¿Está el punto dentro del polígono (o multipolígono) de un archivo de zonas?
+function puntoEnGeom(pt, geom) {
+  if (!geom) return false
+  const enAnillo = (anillo) => {
+    let dentro = false
+    for (let i = 0, j = anillo.length - 1; i < anillo.length; j = i++) {
+      const [xi, yi] = anillo[i], [xj, yj] = anillo[j]
+      if ((yi > pt.lat) !== (yj > pt.lat) && pt.lng < ((xj - xi) * (pt.lat - yi)) / (yj - yi) + xi) dentro = !dentro
+    }
+    return dentro
+  }
+  const poligono = (coords) => enAnillo(coords[0]) && !coords.slice(1).some(enAnillo)
+  if (geom.type === 'Polygon') return poligono(geom.coordinates)
+  if (geom.type === 'MultiPolygon') return geom.coordinates.some(poligono)
+  return false
+}
+
+// Un punto que sí queda dentro de la zona (el centro si cae adentro; si no, uno de una cuadrícula)
+function puntoInterior(geom) {
+  const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates
+  const area = (r) => Math.abs(r.reduce((a, p, i) => (i < r.length - 1 ? a + p[0] * r[i + 1][1] - r[i + 1][0] * p[1] : a), 0) / 2)
+  const r = polys.reduce((a, b) => (area(b[0]) > area(a[0]) ? b : a))[0]
+  let A = 0, cx = 0, cy = 0
+  for (let i = 0; i < r.length - 1; i++) {
+    const f = r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]
+    A += f; cx += (r[i][0] + r[i + 1][0]) * f; cy += (r[i][1] + r[i + 1][1]) * f
+  }
+  if (A !== 0) { const q = { lng: cx / (3 * A), lat: cy / (3 * A) }; if (puntoEnGeom(q, geom)) return q }
+  const xs = r.map((p) => p[0]), ys = r.map((p) => p[1])
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys)
+  for (let i = 1; i < 12; i++) for (let j = 1; j < 12; j++) {
+    const q = { lng: x0 + ((x1 - x0) * i) / 12, lat: y0 + ((y1 - y0) * j) / 12 }
+    if (puntoEnGeom(q, geom)) return q
+  }
+  return { lng: r[0][0], lat: r[0][1] }
+}
+
 // Expande abreviaturas comunes de direcciones colombianas para que el buscador las entienda
 function normalizarDireccion(d) {
   return (d || '')
@@ -49,7 +91,7 @@ function normalizarDireccion(d) {
     .replace(/\b(tv|trans|transv)\b\.?/gi, 'Transversal')
     .replace(/\b(av|avda)\b\.?/gi, 'Avenida')
     .replace(/\b(cir)\b\.?/gi, 'Circular')
-    .replace(/°|º|No\.?|N°/g, ' ')
+    .replace(/°|º|\bNo\.?(?=\s*\d)|N°/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -77,11 +119,60 @@ const TIPOS_VIA = {
 // Entiende la nomenclatura colombiana: "Carrera 43A # 10-20" = sobre la Carrera 43A, cerca de la Calle 10, número 20.
 function leerDireccion(texto) {
   const m = normalizarDireccion(texto).match(
-    /(Carrera|Calle|Avenida|Diagonal|Transversal|Circular)\s*(\d+)\s*([A-Za-z](?![A-Za-z]))?\s*(Sur|Norte|Este|Oeste)?\s*#?\s*(\d+)\s*([A-Za-z](?![A-Za-z]))?\s*(Sur|Norte|Este|Oeste)?\s*-\s*(\d+)/i
+    /(Carrera|Calle|Avenida|Diagonal|Transversal|Circular)\s*(\d+)\s*([A-Za-z]{1,2}(?![A-Za-z]))?\s*(Sur|Norte|Este|Oeste)?\s*#?\s*(\d+)\s*([A-Za-z]{1,2}(?![A-Za-z]))?\s*(Sur|Norte|Este|Oeste)?\s*-\s*(\d+)/i
   )
   if (!m) return null
   const tipo = m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()
   return { tipo, num: m[2], letra: m[3] || '', orient: m[4] || '', cruceNum: m[5], cruceLetra: m[6] || '', cruceOrient: m[7] || '', casa: m[8] }
+}
+
+// =========================================================
+// NOMENCLATURA OFICIAL DE MEDELLÍN (Catastro, Alcaldía de Medellín)
+// Los puntos de todos los predios están en public/geo/dir/00.json ... 63.json (se baja solo el archivo que se necesita).
+// Una dirección como "Carrera 43A # 10-20" se busca como la placa "10-20" de la vía "CR 43A".
+// =========================================================
+const TIPO_OFICIAL = { Carrera: 'CR', Calle: 'CL', Diagonal: 'DG', Transversal: 'TV', Circular: 'CQ' }
+const cacheDir = {}
+const hashVia = (via) => {
+  let h = 0
+  for (const ch of via) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  return h % 64
+}
+const cargarDir = (via) => {
+  const n = String(hashVia(via)).padStart(2, '0')
+  if (!cacheDir[n]) cacheDir[n] = fetch(`/geo/dir/${n}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+  return cacheDir[n]
+}
+
+// Devuelve { lat, lng, precision, oficial: true, lugar } o null si la dirección no está en la nomenclatura de Medellín.
+//  - 'direccion': encontró la placa exacta del predio
+//  - 'esquina': encontró la misma cuadra (placa más cercana con el mismo cruce) o el cruce de las dos vías
+async function ubicarOficial(direccion) {
+  const d = leerDireccion(direccion)
+  if (!d) return null
+  const t = TIPO_OFICIAL[d.tipo]
+  if (!t) return null
+  const ori = (o) => (o ? o.toUpperCase() : '')
+  const via = `${t} ${d.num}${d.letra.toUpperCase()}${d.orient ? ' ' + ori(d.orient) : ''}`
+  const cruce = `${d.cruceNum}${d.cruceLetra.toUpperCase()}${ori(d.cruceOrient)}`
+  const datos = await cargarDir(via)
+  const v = datos && datos[via]
+  if (!v) return null
+  const marca = ' — nomenclatura oficial de Medellín'
+  const exacto = v[`${cruce}-${d.casa}`]
+  if (exacto) return { lat: exacto[0], lng: exacto[1], precision: 'direccion', oficial: true, lugar: `${via} ${cruce}-${d.casa}${marca}` }
+  const pref = `${cruce}-`
+  const casa = parseInt(d.casa, 10)
+  let mejor = null, dif = Infinity
+  for (const k of Object.keys(v)) {
+    if (!k.startsWith(pref)) continue
+    const df = Math.abs(parseInt(k.slice(pref.length), 10) - casa)
+    if (!isNaN(df) && df < dif) { dif = df; mejor = v[k] }
+  }
+  if (mejor) return { lat: mejor[0], lng: mejor[1], precision: 'esquina', oficial: true, lugar: `Misma cuadra de ${via} con ${cruce}${marca}` }
+  const x = v['@' + cruce]
+  if (x) return { lat: x[0], lng: x[1], precision: 'esquina', oficial: true, lugar: `Cruce de ${via} con ${cruce}${marca}` }
+  return null
 }
 
 // Busca en OpenStreetMap el punto donde se cruzan la vía principal y la calle/carrera de cruce (precisión de cuadra).
@@ -112,7 +203,7 @@ async function buscarEsquina(direccion, caja) {
 // 1) esquina (vía principal × calle de cruce)   2) número exacto de la dirección   3) barrio escrito en la dirección
 // 4) la calle   5) el centro del municipio.
 // Devuelve { lat, lng, precision, lugar } o null. Usa OpenStreetMap (máx. 1 consulta por segundo).
-async function ubicar(direccion, municipio, departamento) {
+async function ubicarOSM(direccion, municipio, departamento) {
   const base = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=co'
   const pedir = async (q, extra = '') => {
     try {
@@ -179,6 +270,39 @@ async function ubicar(direccion, municipio, departamento) {
   return aPunto(m, 'municipio')
 }
 
+// Si existe la llave VITE_GOOGLE_MAPS_KEY, Google Maps puede usarse como apoyo (opcional; sin llave no se usa).
+async function ubicarGoogle(direccion, municipio, departamento) {
+  const key = import.meta.env.VITE_GOOGLE_MAPS_KEY
+  if (!key) return null
+  const texto = [direccion, municipio, departamento, 'Colombia'].filter(Boolean).join(', ')
+  const buscar = async (comps) => {
+    try {
+      const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(texto)}&components=${encodeURIComponent(comps)}&region=co&language=es&key=${key}`)
+      const j = await r.json()
+      if (j.status && j.status !== 'OK' && j.status !== 'ZERO_RESULTS') console.warn('Google Geocoding:', j.status, j.error_message || '')
+      return j.status === 'OK' && j.results && j.results[0] ? j.results[0] : null
+    } catch (e) {
+      return null
+    }
+  }
+  const x = (await buscar(`country:CO|administrative_area:${departamento}|locality:${municipio}`)) || (await buscar(`country:CO|administrative_area:${departamento}`))
+  if (!x) return null
+  const tipo = x.geometry.location_type, tipos = x.types || []
+  const precision = tipo === 'ROOFTOP' || tipo === 'RANGE_INTERPOLATED' ? 'direccion'
+    : tipo === 'GEOMETRIC_CENTER' ? 'calle'
+    : tipos.some((t) => ['neighborhood', 'sublocality', 'sublocality_level_1'].includes(t)) ? 'barrio' : 'municipio'
+  return { lat: x.geometry.location.lat, lng: x.geometry.location.lng, precision, lugar: x.formatted_address }
+}
+
+// Orden: Google (solo si hay llave y acierta la dirección) -> esquina/dirección/barrio en OpenStreetMap -> lo más cercano que se encontró
+async function ubicar(direccion, municipio, departamento) {
+  const g = await ubicarGoogle(direccion, municipio, departamento)
+  if (g && g.precision === 'direccion') return g
+  const o = await ubicarOSM(direccion, municipio, departamento)
+  if (g && (!o || ['calle', 'municipio'].includes(o.precision))) return g
+  return o
+}
+
 const TEXTO_PRECISION = {
   direccion: '📍 Dirección',
   esquina: '📍 Esquina (cuadra)',
@@ -203,18 +327,38 @@ export default function Clientes() {
   const [edit, setEdit] = useState(null)
   const [ubicando, setUbicando] = useState(false)
   const [aviso, setAviso] = useState('')
+  const [barrios, setBarrios] = useState([]) // barrios de Medellín (con su comuna), leídos de public/geo
   const [sinVista, setSinVista] = useState(false) // true si la vista clientes_con_saldo no existe en esta base
   // Detecta pantalla táctil — así una ventana de PC angosta no activa el scroll de tabla
   const [isMobile] = useState(() => window.matchMedia('(pointer: coarse)').matches)
   const vacio = {
     tipo_cliente: 'registrado',
     empresa: '', encargado: '', cedula_nit: '',
-    telefono: '', direccion: '', departamento: 'Antioquia', municipio: '', cumpleanos: '',
+    telefono: '', direccion: '', departamento: 'Antioquia', municipio: '', barrio: '', cumpleanos: '',
     informacion_adicional: '', limite_credito: '', dias_credito: ''
   }
   const [nuevo, setNuevo] = useState(vacio)
 
   useEffect(() => { cargar() }, [])
+
+  // Barrios de Medellín (con su comuna y un punto dentro de cada uno) a partir de los archivos de public/geo
+  useEffect(() => {
+    ;(async () => {
+      try {
+        const gb = await (await fetch('/geo/medellin-barrios.geojson')).json()
+        let gc = null
+        try { gc = await (await fetch('/geo/medellin-comunas.geojson')).json() } catch (e) { gc = null }
+        const lista = gb.features.map((f) => {
+          const nombre = f.properties.Nombre_Barrio || ''
+          const centro = puntoInterior(f.geometry)
+          const com = gc ? gc.features.find((cf) => puntoEnGeom(centro, cf.geometry)) : null
+          const comuna = com ? com.properties.Nombre_Comuna : ''
+          return { nombre, comuna, centro, geometry: f.geometry, etiqueta: comuna ? `${bonito(nombre)} · ${bonito(comuna)}` : bonito(nombre) }
+        }).sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, 'es'))
+        setBarrios(lista)
+      } catch (e) { setBarrios([]) }
+    })()
+  }, [])
 
   const cargar = async () => {
     setLoading(true)
@@ -239,6 +383,33 @@ export default function Clientes() {
     return String(max + 1).padStart(3, '0')
   }
 
+  const buscarBarrio = (etiqueta) => barrios.find((b) => b.etiqueta === etiqueta) || null
+  const barrioDeCliente = (c) => (c.barrio ? barrios.find((b) => normTxt(b.nombre) === normTxt(c.barrio) && (!c.comuna || normTxt(b.comuna) === normTxt(c.comuna))) || null : null)
+  const barrioDePunto = (p) => (p ? barrios.find((b) => puntoEnGeom({ lat: p.lat, lng: p.lng }, b.geometry)) || null : null)
+
+  // Ubica al cliente y averigua su barrio y comuna:
+  // 1) en Medellín, busca la dirección en la nomenclatura oficial (punto del predio o de la cuadra) y el barrio sale del propio punto;
+  // 2) si no está, busca con OpenStreetMap; si el cliente tiene barrio elegido, la dirección solo se acepta si cae dentro de ese barrio
+  //    y, si no, queda en el centro del barrio. Así nunca queda en un barrio equivocado.
+  const ubicarCliente = async (direccion, municipio, departamento, barrioSel) => {
+    let p = null
+    if (esMedellin(municipio)) p = await ubicarOficial(direccion)
+    if (!p) p = await ubicar(direccion, municipio, departamento)
+    let barrio = null
+    if (p && p.oficial) {
+      barrio = barrioDePunto(p)
+    } else if (barrioSel) {
+      if (p && ['direccion', 'esquina', 'calle'].includes(p.precision) && puntoEnGeom({ lat: p.lat, lng: p.lng }, barrioSel.geometry)) barrio = barrioSel
+      else {
+        p = { lat: barrioSel.centro.lat, lng: barrioSel.centro.lng, precision: 'barrio', lugar: `Barrio ${bonito(barrioSel.nombre)}${barrioSel.comuna ? ' (' + bonito(barrioSel.comuna) + ')' : ''}` }
+        barrio = barrioSel
+      }
+    } else if (p && ['direccion', 'esquina', 'barrio', 'manual'].includes(p.precision) && esMedellin(municipio)) {
+      barrio = barrioDePunto(p)
+    }
+    return { p, barrio }
+  }
+
   const abrirNuevo = () => {
     setEditando(null)
     setNuevo(vacio)
@@ -256,6 +427,7 @@ export default function Clientes() {
       direccion: c.direccion || '',
       departamento: c.departamento || 'Antioquia',
       municipio: c.municipio || '',
+      barrio: barrioDeCliente(c)?.etiqueta || '',
       cumpleanos: c.cumpleanos || '',
       informacion_adicional: c.informacion_adicional || '',
       limite_credito: c.limite_credito ?? '',
@@ -271,19 +443,25 @@ export default function Clientes() {
     setNuevo(vacio)
   }
 
-  const textoAviso = (p) =>
-    !p ? 'El cliente quedó guardado, pero no se pudo ubicar en el mapa. Revisa el municipio y la dirección.'
-    : p.precision === 'municipio' ? 'El cliente quedó guardado, pero solo se pudo ubicar el municipio (no la dirección exacta).'
-    : p.precision === 'calle' ? `Cliente guardado, pero solo se pudo ubicar la calle (puede estar lejos del número exacto).${p.lugar ? ' Encontrado: ' + p.lugar : ''}`
-    : p.precision === 'barrio' ? `Cliente guardado y ubicado de forma aproximada (en el barrio).${p.lugar ? ' Encontrado: ' + p.lugar : ''}`
-    : `Cliente guardado y ubicado en el mapa.${p.lugar ? ' Encontrado: ' + p.lugar : ''}`
+  const textoAviso = (p, barrio) => {
+    const donde = barrio ? ` Barrio: ${bonito(barrio.nombre)}${barrio.comuna ? ' (' + bonito(barrio.comuna) + ')' : ''}.` : ''
+    if (!p) return 'El cliente quedó guardado, pero no se pudo ubicar en el mapa. Revisa el municipio y la dirección.'
+    if (p.precision === 'municipio') return 'El cliente quedó guardado, pero solo se pudo ubicar el municipio (no la dirección exacta).'
+    if (p.precision === 'calle') return `Cliente guardado, pero solo se pudo ubicar la calle (puede estar lejos del número exacto).${p.lugar ? ' Encontrado: ' + p.lugar : ''}${donde}`
+    if (p.precision === 'barrio') return `Cliente guardado y ubicado de forma aproximada (en el barrio).${p.lugar ? ' Encontrado: ' + p.lugar : ''}${donde}`
+    return `Cliente guardado y ubicado en el mapa.${p.lugar ? ' Encontrado: ' + p.lugar : ''}${donde}`
+  }
 
   const guardar = async () => {
     if (!nuevo.empresa) { alert('El nombre/empresa es obligatorio'); return }
     if (!nuevo.telefono) { alert('El teléfono es obligatorio'); return }
     if (!nuevo.departamento || !nuevo.municipio.trim()) { alert('El departamento y el municipio son obligatorios'); return }
 
-    // ── Edición: actualiza los datos; solo vuelve a ubicar en el mapa si cambió el departamento, municipio o dirección.
+    // Barrio elegido de la lista (solo para Medellín). Es opcional: si la dirección está en la nomenclatura oficial, el barrio sale solo.
+    const bsel = esMedellin(nuevo.municipio) && nuevo.barrio ? buscarBarrio(nuevo.barrio) : null
+    if (nuevo.barrio && esMedellin(nuevo.municipio) && !bsel) { alert('Escoge el barrio de la lista que aparece al escribir, o deja el campo vacío.'); return }
+
+    // ── Edición: actualiza los datos; solo vuelve a ubicar en el mapa si cambió el departamento, municipio, dirección o barrio.
     // No toca el código ni el saldo.
     if (editando) {
       setGuardando(true)
@@ -291,7 +469,8 @@ export default function Clientes() {
       const cambioUbic =
         (nuevo.direccion || '') !== (editando.direccion || '') ||
         municipio !== (editando.municipio || '') ||
-        nuevo.departamento !== (editando.departamento || '')
+        nuevo.departamento !== (editando.departamento || '') ||
+        (bsel ? bsel.nombre : '') !== (editando.barrio || '')
 
       const cambios = {
         nombre: nuevo.empresa,
@@ -309,11 +488,16 @@ export default function Clientes() {
         dias_credito: parseInt(nuevo.dias_credito) || 0,
       }
       let pu = null
+      let bu = null
       if (cambioUbic) {
-        pu = await ubicar(nuevo.direccion, municipio, nuevo.departamento)
+        const r = await ubicarCliente(nuevo.direccion, municipio, nuevo.departamento, bsel)
+        pu = r.p
+        bu = r.barrio
         cambios.latitud = pu ? pu.lat : null
         cambios.longitud = pu ? pu.lng : null
         cambios.ubicacion_precision = pu ? pu.precision : null
+        cambios.barrio = bu ? bu.nombre : null
+        cambios.comuna = bu ? bu.comuna : null
       }
 
       const { error } = await supabase.from('clientes').update(cambios).eq('id', editando.id)
@@ -330,7 +514,7 @@ export default function Clientes() {
           fecha: new Date().toISOString()
         }])
         setAviso(cambioUbic
-          ? textoAviso(pu).replace('Cliente guardado y ubicado', 'Cliente actualizado y ubicado').replace('Cliente guardado, pero', 'Cliente actualizado, pero').replace('El cliente quedó guardado, pero', 'Cliente actualizado, pero')
+          ? textoAviso(pu, bu).replace('Cliente guardado y ubicado', 'Cliente actualizado y ubicado').replace('Cliente guardado, pero', 'Cliente actualizado, pero').replace('El cliente quedó guardado, pero', 'Cliente actualizado, pero')
           : 'Cliente actualizado.')
         cerrarForm()
         cargar()
@@ -341,7 +525,7 @@ export default function Clientes() {
 
     setGuardando(true)
     const numero = await siguienteNumero()
-    const p = await ubicar(nuevo.direccion, nuevo.municipio.trim(), nuevo.departamento)
+    const { p, barrio } = await ubicarCliente(nuevo.direccion, nuevo.municipio.trim(), nuevo.departamento, bsel)
 
     const { error } = await supabase.from('clientes').insert([{
       nombre: nuevo.empresa,
@@ -354,6 +538,8 @@ export default function Clientes() {
       direccion: nuevo.direccion,
       departamento: nuevo.departamento,
       municipio: nuevo.municipio.trim(),
+      barrio: barrio ? barrio.nombre : null,
+      comuna: barrio ? barrio.comuna : null,
       latitud: p ? p.lat : null,
       longitud: p ? p.lng : null,
       ubicacion_precision: p ? p.precision : null,
@@ -369,42 +555,54 @@ export default function Clientes() {
     } else {
       setMostrarForm(false)
       setNuevo(vacio)
-      setAviso(textoAviso(p))
+      setAviso(textoAviso(p, barrio))
       cargar()
     }
     setGuardando(false)
   }
 
-  // Cambia departamento, municipio o dirección de un cliente y lo vuelve a ubicar solo
+  // Cambia departamento, municipio, dirección o barrio de un cliente y lo vuelve a ubicar solo
   const actualizarUbicacion = async (c, datos) => {
-    const p = datos.coords ? { lat: datos.coords.lat, lng: datos.coords.lng, precision: 'manual' } : await ubicar(datos.direccion, datos.municipio, datos.departamento)
+    let p, barrio
+    if (datos.coords) {
+      p = { lat: datos.coords.lat, lng: datos.coords.lng, precision: 'manual' }
+      barrio = esMedellin(datos.municipio) ? barrioDePunto(p) : null
+    } else {
+      const r = await ubicarCliente(datos.direccion, datos.municipio, datos.departamento, datos.barrioSel)
+      p = r.p
+      barrio = r.barrio
+    }
     const cambios = {
       direccion: datos.direccion,
       departamento: datos.departamento,
       municipio: datos.municipio,
+      barrio: barrio ? barrio.nombre : null,
+      comuna: barrio ? barrio.comuna : null,
       latitud: p ? p.lat : null,
       longitud: p ? p.lng : null,
       ubicacion_precision: p ? p.precision : null
     }
     const { error } = await supabase.from('clientes').update(cambios).eq('id', c.id)
-    return { error, cambios, p }
+    return { error, cambios, p, barrio }
   }
 
   const abrirDetalle = (c) => {
     setClienteDetalle(c)
-    setEdit({ departamento: c.departamento || 'Antioquia', municipio: c.municipio || '', direccion: c.direccion || '', coordenadas: '' })
+    setEdit({ departamento: c.departamento || 'Antioquia', municipio: c.municipio || '', direccion: c.direccion || '', barrio: barrioDeCliente(c)?.etiqueta || '', coordenadas: '' })
   }
 
   const guardarUbicacion = async () => {
     if (!edit.municipio.trim()) { alert('El municipio es obligatorio'); return }
     const coords = edit.coordenadas ? leerCoordenadas(edit.coordenadas) : null
     if (edit.coordenadas && !coords) { alert('No entendí las coordenadas. Cópialas desde Google Maps, por ejemplo: 6.2105, -75.5712'); return }
+    const bsel = esMedellin(edit.municipio) && edit.barrio ? buscarBarrio(edit.barrio) : null
+    if (edit.barrio && esMedellin(edit.municipio) && !bsel) { alert('Escoge el barrio de la lista que aparece al escribir, o deja el campo vacío.'); return }
     setUbicando(true)
-    const { error, cambios, p } = await actualizarUbicacion(clienteDetalle, { ...edit, municipio: edit.municipio.trim(), coords })
+    const { error, cambios, p, barrio } = await actualizarUbicacion(clienteDetalle, { ...edit, municipio: edit.municipio.trim(), coords, barrioSel: bsel })
     setUbicando(false)
     if (error) { alert('Error: ' + error.message); return }
     setClienteDetalle({ ...clienteDetalle, ...cambios })
-    setAviso(textoAviso(p).replace('Cliente guardado y ubicado', 'Ubicación actualizada y ubicada').replace('El cliente quedó guardado, pero', 'Ubicación guardada, pero'))
+    setAviso(textoAviso(p, barrio).replace('Cliente guardado y ubicado', 'Ubicación actualizada y ubicada').replace('El cliente quedó guardado, pero', 'Ubicación guardada, pero'))
     cargar()
   }
 
@@ -416,8 +614,8 @@ export default function Clientes() {
     setUbicando(true)
     for (let i = 0; i < pend.length; i++) {
       setAviso(`Ubicando clientes… ${i + 1} de ${pend.length}`)
-      await actualizarUbicacion(pend[i], { direccion: pend[i].direccion || '', municipio: pend[i].municipio, departamento: pend[i].departamento || 'Antioquia' })
-      await esperar(1100)
+      await actualizarUbicacion(pend[i], { direccion: pend[i].direccion || '', municipio: pend[i].municipio, departamento: pend[i].departamento || 'Antioquia', barrioSel: barrioDeCliente(pend[i]) })
+      if (!esMedellin(pend[i].municipio)) await esperar(1100)
     }
     setAviso('Listo: los clientes pendientes ya fueron ubicados.')
     setUbicando(false)
@@ -463,6 +661,9 @@ export default function Clientes() {
       <datalist id="municipios-antioquia">
         {MUNICIPIOS_ANTIOQUIA.map(m => <option key={m} value={m} />)}
       </datalist>
+      <datalist id="barrios-medellin">
+        {barrios.map(b => <option key={b.etiqueta} value={b.etiqueta} />)}
+      </datalist>
 
       {clienteDetalle && (
         <div onClick={() => setClienteDetalle(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999 }}>
@@ -479,6 +680,7 @@ export default function Clientes() {
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>TELÉFONO</span><br/>{clienteDetalle.telefono}</div>
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>DIRECCIÓN</span><br/>{clienteDetalle.direccion || '—'}</div>
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>DEPARTAMENTO / MUNICIPIO</span><br/>{clienteDetalle.municipio ? `${clienteDetalle.municipio}, ${clienteDetalle.departamento || ''}` : '—'}</div>
+              {clienteDetalle.barrio && <div><span style={{ color: '#9A8E85', fontSize: 11 }}>BARRIO / COMUNA</span><br/>{bonito(clienteDetalle.barrio)}{clienteDetalle.comuna ? ` · ${bonito(clienteDetalle.comuna)}` : ''}</div>}
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>UBICACIÓN EN EL MAPA</span><br/>{TEXTO_PRECISION[clienteDetalle.ubicacion_precision] || 'Sin ubicar'}</div>
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>CUMPLEAÑOS</span><br/>{clienteDetalle.cumpleanos || '—'}</div>
               <div><span style={{ color: '#9A8E85', fontSize: 11 }}>LÍMITE DE CRÉDITO</span><br/>{clienteDetalle.limite_credito ? '$' + clienteDetalle.limite_credito.toLocaleString() : '—'}</div>
@@ -505,6 +707,12 @@ export default function Clientes() {
                     <label style={lbl}>DIRECCIÓN</label>
                     <input value={edit.direccion} onChange={e => setEdit({ ...edit, direccion: e.target.value })} placeholder="Ej. Carrera 43A # 10-20" style={inp} />
                   </div>
+                  {esMedellin(edit.municipio) && barrios.length > 0 && (
+                    <div>
+                      <label style={lbl}>BARRIO DE MEDELLÍN (solo si la dirección no se encuentra sola)</label>
+                      <input list="barrios-medellin" value={edit.barrio} onChange={e => setEdit({ ...edit, barrio: e.target.value })} placeholder="Escribe y escoge de la lista" style={inp} />
+                    </div>
+                  )}
                   <div>
                     <label style={lbl}>COORDENADAS DE GOOGLE MAPS (opcional, solo si la dirección quedó mal)</label>
                     <input value={edit.coordenadas} onChange={e => setEdit({ ...edit, coordenadas: e.target.value })} placeholder="Ej. 6.2105, -75.5712" style={inp} />
@@ -629,9 +837,15 @@ export default function Clientes() {
                 <input type="date" value={nuevo.cumpleanos} onChange={e => setNuevo({...nuevo, cumpleanos: e.target.value})} style={inp} />
               </div>
               <div style={{ gridColumn: '1 / -1' }}>
-                <label style={lbl}>DIRECCIÓN (con ella se ubica solo en el mapa)</label>
-                <input value={nuevo.direccion} onChange={e => setNuevo({...nuevo, direccion: e.target.value})} placeholder="Ej. Carrera 43A # 10-20, barrio El Poblado" style={inp} />
+                <label style={lbl}>DIRECCIÓN (con ella se ubica solo en el mapa; en Medellín se escribe como Carrera 43A # 10-20)</label>
+                <input value={nuevo.direccion} onChange={e => setNuevo({...nuevo, direccion: e.target.value})} placeholder="Ej. Carrera 43A # 10-20" style={inp} />
               </div>
+              {esMedellin(nuevo.municipio) && barrios.length > 0 && (
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label style={lbl}>BARRIO DE MEDELLÍN (opcional: si la dirección está en la nomenclatura oficial, el barrio y la comuna salen solos)</label>
+                  <input list="barrios-medellin" value={nuevo.barrio} onChange={e => setNuevo({...nuevo, barrio: e.target.value})} placeholder="Ej. El Poblado · El Poblado" style={inp} />
+                </div>
+              )}
               <div style={{ gridColumn: '1 / -1' }}>
                 <label style={lbl}>INFORMACIÓN ADICIONAL</label>
                 <textarea value={nuevo.informacion_adicional} onChange={e => setNuevo({...nuevo, informacion_adicional: e.target.value})} placeholder="Notas, preferencias, etc." style={{ ...inp, height: 60, resize: 'none' }} />
@@ -694,7 +908,7 @@ export default function Clientes() {
                     <td style={{ padding: '11px 16px', fontSize: 13, whiteSpace: 'nowrap' }}>{c.encargado || '—'}</td>
                     <td style={{ padding: '11px 16px', fontSize: 13, whiteSpace: 'nowrap' }}>{c.direccion || '—'}</td>
                     <td style={{ padding: '11px 16px', fontSize: 12, whiteSpace: 'nowrap' }}>
-                      {c.municipio || '—'}<br/>
+                      {c.municipio || '—'}{c.barrio ? ` · ${bonito(c.barrio)}` : ''}<br/>
                       <span style={{ fontSize: 11, color: ['direccion', 'esquina', 'manual'].includes(c.ubicacion_precision) ? '#1A9156' : '#C07D00' }}>{TEXTO_PRECISION[c.ubicacion_precision] || 'Sin ubicar'}</span>
                     </td>
                     <td style={{ padding: '11px 16px', fontSize: 13, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{c.telefono}</td>

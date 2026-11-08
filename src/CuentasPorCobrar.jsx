@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase";
+import DocumentoVenta from "./DocumentoVenta";
 
 // ------------------------------------------------------------------
 // Ahumados M&Y — Cuentas por Cobrar
@@ -16,6 +17,13 @@ import { supabase } from "./supabase";
 
 const COLOR_ROJO = "#B22222";
 const COLOR_FONDO = "#F4F1ED";
+
+// ▶ TAMAÑO DE LAS TARJETAS DEL RESUMEN — cambia estos valores y guarda para probar cuál te gusta
+const TARJETA_RELLENO = "10px 14px"; // espacio interior (arriba/abajo  izquierda/derecha). Más chica: "6px 12px" · La de antes: "18px 20px"
+const TARJETA_NUMERO = 22;           // tamaño del número grande (en celular se reduce solo)
+const TARJETA_TITULO = 11;           // tamaño del título pequeño
+const TARJETA_SEPARACION = 10;       // espacio entre tarjetas
+const TARJETA_COLUMNAS = "2fr 1fr 1fr"; // ancho de las 3 tarjetas de arriba en PC (Total, Pendientes, Vencidas). Pendientes y vencidas más angostas: "3fr 1fr 1fr"
 const PASSWORD_CONFIRMACION = "1234";
 const METODOS_PAGO = [
   { value: "efectivo", label: "Efectivo" },
@@ -54,6 +62,13 @@ const formatoFechaHora = (valor) => {
     hour: "2-digit",
     minute: "2-digit",
   });
+};
+
+const formatoFecha = (valor) => {
+  if (!valor) return "—";
+  const fecha = new Date(valor);
+  if (isNaN(fecha)) return valor;
+  return fecha.toLocaleDateString("es-CO", { timeZone: "America/Bogota", day: "2-digit", month: "2-digit", year: "numeric" });
 };
 
 const formatoCOP = (valor) =>
@@ -96,6 +111,7 @@ export default function CuentasPorCobrar({ onVolver }) {
   const [formAbono, setFormAbono] = useState({ monto: "", metodo_pago: "efectivo", cuenta: "", fecha: hoyBogota(), concepto: "" });
 
   const [modalHistorial, setModalHistorial] = useState(null);
+  const [ventaImprimir, setVentaImprimir] = useState(null); // factura que se está viendo
 
   const [confirmEliminarAbono, setConfirmEliminarAbono] = useState(null);
   const [passwordInput, setPasswordInput] = useState("");
@@ -181,6 +197,18 @@ export default function CuentasPorCobrar({ onVolver }) {
     return entradas.length ? entradas[0] : null;
   }, [cuentas]);
 
+  const totalesFiltrados = useMemo(() => {
+    const t = { total: 0, cobrado: 0, saldo: 0, vencido: 0, pendientes: 0 };
+    cuentasFiltradas.forEach((c) => {
+      t.total += Number(c.total) || 0;
+      t.cobrado += Number(c.total_cobrado) || 0;
+      t.saldo += Number(c.saldo) || 0;
+      if (c.estado_pago !== "Pagada") t.pendientes += 1;
+      if (c.vencida) t.vencido += Number(c.saldo) || 0;
+    });
+    return t;
+  }, [cuentasFiltradas]);
+
   function abrirAbono(cuenta) {
     setModalAbono(cuenta);
     setFormAbono({
@@ -190,6 +218,15 @@ export default function CuentasPorCobrar({ onVolver }) {
       fecha: ahoraBogotaDatetimeLocal(),
       concepto: `Abono factura ${cuenta.folio || cuenta.venta_id.slice(0, 8)}`,
     });
+  }
+
+  async function verFactura(c) {
+    const { data, error: err } = await supabase.from("ventas").select("*").eq("id", c.venta_id).single();
+    if (err || !data) {
+      setError("No se pudo abrir la factura: " + (err?.message || "no se encontró"));
+      return;
+    }
+    setVentaImprimir(data);
   }
 
   function abrirHistorial(c) {
@@ -327,6 +364,14 @@ export default function CuentasPorCobrar({ onVolver }) {
     setConfirmEliminarAbono(null);
   }
 
+  const montoAbono = Number(formAbono.monto) || 0;
+  const saldoDespues = modalAbono ? Number(modalAbono.saldo) - montoAbono : 0;
+  const deudaTotalClienteModal = modalAbono
+    ? cuentas
+        .filter((c) => c.cliente_nombre === modalAbono.cliente_nombre && c.estado_pago !== "Pagada")
+        .reduce((a, c) => a + Number(c.saldo), 0)
+    : 0;
+
   return (
     <div>
       {onVolver && (
@@ -360,14 +405,27 @@ export default function CuentasPorCobrar({ onVolver }) {
         </div>
       )}
 
-      {/* Resumen */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 16, marginBottom: 16 }}>
-        <TarjetaResumen titulo="Total por cobrar" valor={formatoCOP(totalPorCobrar)} color={COLOR_ROJO} />
+      {/* Resumen: arriba Total / Pendientes / Vencidas y abajo "Mayor deuda" a todo el ancho */}
+      <style>{`
+        .cxc-resumen { display: grid; grid-template-columns: ${TARJETA_COLUMNAS}; gap: ${TARJETA_SEPARACION}px; margin-bottom: 18px; }
+        .cxc-mayor { grid-column: 1 / -1; }
+        .cxc-resumen-cliente { display: grid; grid-template-columns: repeat(4, 1fr); gap: ${TARJETA_SEPARACION}px; }
+        @media (max-width: 700px) {
+          .cxc-resumen, .cxc-resumen-cliente { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+          .cxc-resumen { grid-template-columns: repeat(2, 1fr); }
+          .cxc-total { grid-column: 1 / -1; }
+        }
+        @media (max-width: 900px) {
+          .cxc-tabla { min-width: 960px; }
+          .cxc-tabla th, .cxc-tabla td { white-space: nowrap; }
+        }
+      `}</style>
+      <div className="cxc-resumen">
+        <TarjetaResumen className="cxc-total" titulo="Total por cobrar" valor={formatoCOP(totalPorCobrar)} color={COLOR_ROJO} />
         <TarjetaResumen titulo="Facturas pendientes" valor={facturasPendientes} color="#b8860b" />
         <TarjetaResumen titulo="Facturas vencidas" valor={facturasVencidas} color={facturasVencidas > 0 ? COLOR_ROJO : "#1e7e34"} />
-      </div>
-      <div style={{ marginBottom: 24 }}>
         <TarjetaResumen
+          className="cxc-mayor"
           titulo="Mayor deuda"
           valor={clienteMayorDeuda ? `${clienteMayorDeuda[0]} — ${formatoCOP(clienteMayorDeuda[1])}` : "—"}
           color="#333"
@@ -401,6 +459,18 @@ export default function CuentasPorCobrar({ onVolver }) {
         />
       </div>
 
+      {filtroCliente && !cargando && (
+        <div style={{ background: "#FFF8EC", border: "1px solid #F0DFB8", borderRadius: 9, padding: 14, marginBottom: 16 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>Resumen de {filtroCliente}</div>
+          <div className="cxc-resumen-cliente">
+            <TarjetaResumen titulo="Total que debe" valor={formatoCOP(totalesFiltrados.saldo)} color={COLOR_ROJO} />
+            <TarjetaResumen titulo="Facturas pendientes" valor={totalesFiltrados.pendientes} color="#b8860b" />
+            <TarjetaResumen titulo="Vencido" valor={formatoCOP(totalesFiltrados.vencido)} color={totalesFiltrados.vencido > 0 ? COLOR_ROJO : "#1e7e34"} />
+            <TarjetaResumen titulo="Ya cobrado" valor={formatoCOP(totalesFiltrados.cobrado)} color="#1e7e34" />
+          </div>
+        </div>
+      )}
+
       {cargando ? (
         <p>Cargando cuentas por cobrar...</p>
       ) : cuentasFiltradas.length === 0 ? (
@@ -411,11 +481,12 @@ export default function CuentasPorCobrar({ onVolver }) {
         /* Tabla con scroll horizontal, igual que Ventas */
         <div style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, overflow: "hidden" }}>
           <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-          <table style={{ width: "100%", minWidth: 780, borderCollapse: "collapse" }}>
+          <table className="cxc-tabla" style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ background: COLOR_FONDO, textAlign: "left" }}>
                 <th style={thStyle}>Cliente</th>
                 <th style={thStyle}>Folio</th>
+                <th style={thStyle}>Fecha factura</th>
                 <th style={thStyle}>Vence</th>
                 <th style={{ ...thStyle, textAlign: "right" }}>Total</th>
                 <th style={{ ...thStyle, textAlign: "right" }}>Cobrado</th>
@@ -436,6 +507,7 @@ export default function CuentasPorCobrar({ onVolver }) {
                       </span>
                     )}
                   </td>
+                  <td style={tdStyle}>{formatoFecha(c.creado_en)}</td>
                   <td style={tdStyle}>
                     {c.fecha_vencimiento || "—"}
                     {c.vencida && (
@@ -458,6 +530,11 @@ export default function CuentasPorCobrar({ onVolver }) {
                         Abonar
                       </button>
                     )}
+                    {!esSaldoAnterior(c.folio) && (
+                      <button style={btnMini} onClick={() => verFactura(c)}>
+                        Ver factura
+                      </button>
+                    )}
                     <button style={btnMini} onClick={() => abrirHistorial(c)}>
                       Historial
                     </button>
@@ -465,10 +542,23 @@ export default function CuentasPorCobrar({ onVolver }) {
                 </tr>
               ))}
             </tbody>
+            <tfoot>
+              <tr style={{ background: COLOR_FONDO, borderTop: "2px solid #DDD8CF" }}>
+                <td style={{ ...tdStyle, fontWeight: 700 }} colSpan={4}>
+                  Totales ({cuentasFiltradas.length} {cuentasFiltradas.length === 1 ? "factura" : "facturas"})
+                </td>
+                <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700 }}>{formatoCOP(totalesFiltrados.total)}</td>
+                <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700 }}>{formatoCOP(totalesFiltrados.cobrado)}</td>
+                <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700, color: COLOR_ROJO }}>{formatoCOP(totalesFiltrados.saldo)}</td>
+                <td style={tdStyle} colSpan={2}></td>
+              </tr>
+            </tfoot>
           </table>
           </div>
         </div>
       )}
+
+      {ventaImprimir && <DocumentoVenta venta={ventaImprimir} onCerrar={() => setVentaImprimir(null)} />}
 
       {/* Modal: registrar saldo anterior */}
       {modalSaldo && (
@@ -554,11 +644,35 @@ export default function CuentasPorCobrar({ onVolver }) {
         <ModalFondo onClose={() => setModalAbono(null)}>
           <form onSubmit={guardarAbono} style={modal}>
             <h2 style={{ color: COLOR_ROJO, marginTop: 0 }}>Registrar abono</h2>
-            <p style={{ color: "#555", fontSize: 14 }}>
+            <p style={{ color: "#555", fontSize: 14, margin: "0 0 10px" }}>
               {modalAbono.cliente_nombre} — Folio {modalAbono.folio}
-              <br />
-              Saldo pendiente: <strong>{formatoCOP(modalAbono.saldo)}</strong>
             </p>
+            <div style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, padding: 12, marginBottom: 14, fontSize: 13 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span style={{ color: "#777" }}>Total de la factura</span>
+                <span>{formatoCOP(modalAbono.total)}</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span style={{ color: "#777" }}>Ya cobrado</span>
+                <span style={{ color: "#1e7e34" }}>{formatoCOP(modalAbono.total_cobrado)}</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, borderTop: "1px solid #eee", paddingTop: 6, marginTop: 6 }}>
+                <span>Debe en esta factura</span>
+                <span style={{ color: COLOR_ROJO }}>{formatoCOP(modalAbono.saldo)}</span>
+              </div>
+              {montoAbono > 0 && (
+                <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginTop: 6 }}>
+                  <span>{saldoDespues < 0 ? "Abono mayor al saldo por" : "Quedaría debiendo"}</span>
+                  <span style={{ color: saldoDespues <= 0 ? "#1e7e34" : "#b8860b" }}>{formatoCOP(Math.abs(saldoDespues))}</span>
+                </div>
+              )}
+              {deudaTotalClienteModal !== Number(modalAbono.saldo) && (
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#777", marginTop: 8 }}>
+                  <span>Deuda total del cliente (todas sus facturas)</span>
+                  <span>{formatoCOP(deudaTotalClienteModal)}</span>
+                </div>
+              )}
+            </div>
 
             <CampoForm label="Monto del abono">
               <input
@@ -714,11 +828,11 @@ export default function CuentasPorCobrar({ onVolver }) {
 }
 
 // ------------------------------------------------------------------
-function TarjetaResumen({ titulo, valor, color, pequeno }) {
+function TarjetaResumen({ titulo, valor, color, pequeno, className }) {
   return (
-    <div style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, padding: "18px 20px", minWidth: 0 }}>
-      <p style={{ margin: 0, color: "#9A8E85", fontSize: 11 }}>{titulo}</p>
-      <p style={{ margin: "6px 0 0", color, fontSize: pequeno ? 15 : "clamp(16px, 4.5vw, 22px)", fontWeight: 700, wordBreak: "break-word" }}>{valor}</p>
+    <div className={className} style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, padding: TARJETA_RELLENO, minWidth: 0 }}>
+      <p style={{ margin: 0, color: "#9A8E85", fontSize: TARJETA_TITULO }}>{titulo}</p>
+      <p style={{ margin: "4px 0 0", color, fontSize: pequeno ? 15 : `clamp(16px, 4.5vw, ${TARJETA_NUMERO}px)`, fontWeight: 700, wordBreak: "break-word" }}>{valor}</p>
     </div>
   );
 }
@@ -790,8 +904,8 @@ const inputStyle = {
   boxSizing: "border-box",
 };
 
-const thStyle = { padding: "9px 16px", fontSize: 10, color: "#9A8E85", fontWeight: 500, whiteSpace: "nowrap" };
-const tdStyle = { padding: "10px 16px", fontSize: 13, whiteSpace: "nowrap" };
+const thStyle = { padding: "9px 16px", fontSize: 10, color: "#9A8E85", fontWeight: 500 };
+const tdStyle = { padding: "10px 16px", fontSize: 13 };
 
 const modalStyle = {
   background: COLOR_FONDO,
