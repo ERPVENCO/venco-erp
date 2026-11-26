@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase";
 import DocumentoVenta from "./DocumentoVenta";
+import AbonoGeneral from "./AbonoGeneral";
 
 // ------------------------------------------------------------------
 // Ahumados M&Y — Cuentas por Cobrar
@@ -9,8 +10,10 @@ import DocumentoVenta from "./DocumentoVenta";
 //
 //  - Botón "＋ Saldo anterior": registra deudas de clientes que ya existían antes del sistema.
 //    Crea una venta a crédito sin productos (folio ANT-0001...). No mueve inventario ni ingresos.
-//  - Los abonos piden la cuenta donde entró la plata (se guarda en ingresos.tipo_cuenta).
-//    REQUIERE haber corrido paso1b_ingresos_manuales.sql (agrega esa columna).
+//  - Abonos: "Abonar" en una factura, o marcas varias facturas del MISMO cliente con las casillas
+//    y usas "Abono general" (se reparte desde la más antigua). El pago puede ir con varios métodos
+//    (efectivo, transferencia, efectivo + transferencia, transferencia + transferencia).
+//    La ventana es AbonoGeneral.jsx y guarda todo de una vez con la función registrar_abono_cxc.
 //
 // Móvil: la tabla se desplaza de lado con el dedo, igual que en Ventas.
 // ------------------------------------------------------------------
@@ -25,30 +28,11 @@ const TARJETA_TITULO = 11;           // tamaño del título pequeño
 const TARJETA_SEPARACION = 10;       // espacio entre tarjetas
 const TARJETA_COLUMNAS = "2fr 1fr 1fr"; // ancho de las 3 tarjetas de arriba en PC (Total, Pendientes, Vencidas). Pendientes y vencidas más angostas: "3fr 1fr 1fr"
 const PASSWORD_CONFIRMACION = "1234";
-const METODOS_PAGO = [
-  { value: "efectivo", label: "Efectivo" },
-  { value: "transferencia", label: "Transferencia" },
-  { value: "tarjeta", label: "Tarjeta" },
-];
 // Mismas cuentas que Finanzas.jsx
 const CUENTAS = { "1": "Bancolombia Yohe", "2": "Bancolombia Manu", "3": "Nequi Yohe" };
 const nombreCuenta = (k) => (k === "efectivo" ? "Efectivo" : CUENTAS[k] || k);
 
 const hoyBogota = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
-
-const ahoraBogotaDatetimeLocal = () => {
-  const partes = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Bogota",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date());
-  const obtener = (tipo) => partes.find((p) => p.type === tipo)?.value;
-  return `${obtener("year")}-${obtener("month")}-${obtener("day")}T${obtener("hour")}:${obtener("minute")}`;
-};
 
 const formatoFechaHora = (valor) => {
   if (!valor) return "—";
@@ -84,6 +68,17 @@ const colorEstado = {
 
 const esSaldoAnterior = (folio) => String(folio || "").startsWith("ANT-");
 
+// Una fila de la vista → factura para la ventana de abono
+const aFactura = (c) => ({
+  id: c.venta_id,
+  folio: c.folio,
+  tercero: c.cliente_nombre,
+  fecha: String(c.creado_en || ""),
+  total: Number(c.total) || 0,
+  pagado: Number(c.total_cobrado) || 0,
+  saldo: Number(c.saldo) || 0,
+});
+
 // Registra en la tabla auditoria, igual que Ventas y Compras. Si falla, no interrumpe la operación.
 const auditar = async (accion, tabla, descripcion, datosAnteriores = null) => {
   try {
@@ -102,13 +97,15 @@ export default function CuentasPorCobrar({ onVolver }) {
   const [abonos, setAbonos] = useState({}); // { venta_id: [ingresos...] }
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState("");
+  const [aviso, setAviso] = useState("");
 
   const [filtroEstado, setFiltroEstado] = useState("Todas"); // Todas | Pendiente | Parcial | Pagada | Vencidas
   const [filtroCliente, setFiltroCliente] = useState("");
   const [busquedaFolio, setBusquedaFolio] = useState("");
 
-  const [modalAbono, setModalAbono] = useState(null);
-  const [formAbono, setFormAbono] = useState({ monto: "", metodo_pago: "efectivo", cuenta: "", fecha: hoyBogota(), concepto: "" });
+  // Selección de facturas (casillas) y ventana de abono
+  const [seleccion, setSeleccion] = useState([]); // venta_id marcados (todos del mismo cliente)
+  const [abonoFacturas, setAbonoFacturas] = useState(null); // facturas con las que se abre la ventana de abono
 
   const [modalHistorial, setModalHistorial] = useState(null);
   const [ventaImprimir, setVentaImprimir] = useState(null); // factura que se está viendo
@@ -209,15 +206,54 @@ export default function CuentasPorCobrar({ onVolver }) {
     return t;
   }, [cuentasFiltradas]);
 
-  function abrirAbono(cuenta) {
-    setModalAbono(cuenta);
-    setFormAbono({
-      monto: "",
-      metodo_pago: "efectivo",
-      cuenta: "",
-      fecha: ahoraBogotaDatetimeLocal(),
-      concepto: `Abono factura ${cuenta.folio || cuenta.venta_id.slice(0, 8)}`,
-    });
+  // ── Selección de facturas ──
+  const porId = useMemo(() => Object.fromEntries(cuentas.map((c) => [c.venta_id, c])), [cuentas]);
+  const seleccionadas = seleccion.map((id) => porId[id]).filter(Boolean);
+  const clienteSeleccionado = seleccionadas.length ? seleccionadas[0].cliente_nombre : null;
+  const saldoSeleccion = seleccionadas.reduce((a, c) => a + Number(c.saldo), 0);
+
+  const pendientesVisibles = cuentasFiltradas.filter((c) => c.estado_pago !== "Pagada");
+  const clientesPendientesVisibles = new Set(pendientesVisibles.map((c) => c.cliente_nombre));
+  const puedeMarcarTodas = pendientesVisibles.length > 1 && clientesPendientesVisibles.size === 1;
+  const todasMarcadas = puedeMarcarTodas && pendientesVisibles.every((c) => seleccion.includes(c.venta_id));
+
+  function alternarSeleccion(c) {
+    if (seleccion.includes(c.venta_id)) {
+      setSeleccion((prev) => prev.filter((id) => id !== c.venta_id));
+      return;
+    }
+    if (clienteSeleccionado && c.cliente_nombre !== clienteSeleccionado) {
+      setError(`Solo puedes marcar facturas del mismo cliente. Ya tienes marcadas facturas de ${clienteSeleccionado}.`);
+      return;
+    }
+    setError("");
+    setSeleccion((prev) => [...prev, c.venta_id]);
+  }
+
+  function alternarTodas() {
+    if (todasMarcadas) setSeleccion([]);
+    else setSeleccion(pendientesVisibles.map((c) => c.venta_id));
+  }
+
+  function abrirAbono(c) {
+    setAviso("");
+    setError("");
+    setAbonoFacturas([aFactura(c)]);
+  }
+
+  function abrirAbonoGeneral() {
+    setAviso("");
+    setError("");
+    setAbonoFacturas(seleccionadas.map(aFactura));
+  }
+
+  function abonoGuardado(resultado, monto) {
+    const n = resultado?.aplicaciones?.length || 0;
+    setAbonoFacturas(null);
+    setSeleccion([]);
+    setAviso(`✅ Abono de ${formatoCOP(monto)} registrado en ${n} ${n === 1 ? "factura" : "facturas"}.`);
+    cargarCuentas();
+    if (modalHistorial) cargarHistorial(modalHistorial.venta_id);
   }
 
   async function verFactura(c) {
@@ -232,41 +268,6 @@ export default function CuentasPorCobrar({ onVolver }) {
   function abrirHistorial(c) {
     setModalHistorial(c);
     cargarHistorial(c.venta_id);
-  }
-
-  async function guardarAbono(e) {
-    e.preventDefault();
-    const monto = Number(formAbono.monto);
-    if (!monto || monto <= 0) {
-      setError("Ingresa un monto válido.");
-      return;
-    }
-    // Si no es efectivo, hay que decir a qué cuenta entró la plata
-    if (formAbono.metodo_pago !== "efectivo" && !formAbono.cuenta) {
-      setError("Elige a qué cuenta entró el pago.");
-      return;
-    }
-    if (monto > Number(modalAbono.saldo)) {
-      const continuar = window.confirm(
-        `El abono (${formatoCOP(monto)}) es mayor al saldo pendiente (${formatoCOP(modalAbono.saldo)}). ¿Continuar de todas formas?`
-      );
-      if (!continuar) return;
-    }
-    setError("");
-    const { error: errInsert } = await supabase.from("ingresos").insert({
-      venta_id: modalAbono.venta_id,
-      concepto: formAbono.concepto,
-      metodo_pago: formAbono.metodo_pago,
-      tipo_cuenta: formAbono.metodo_pago === "efectivo" ? "efectivo" : formAbono.cuenta,
-      monto,
-      fecha: formAbono.fecha,
-    });
-    if (errInsert) {
-      setError(errInsert.message);
-      return;
-    }
-    setModalAbono(null);
-    cargarCuentas();
   }
 
   // Registrar una deuda de cliente anterior al sistema
@@ -364,14 +365,6 @@ export default function CuentasPorCobrar({ onVolver }) {
     setConfirmEliminarAbono(null);
   }
 
-  const montoAbono = Number(formAbono.monto) || 0;
-  const saldoDespues = modalAbono ? Number(modalAbono.saldo) - montoAbono : 0;
-  const deudaTotalClienteModal = modalAbono
-    ? cuentas
-        .filter((c) => c.cliente_nombre === modalAbono.cliente_nombre && c.estado_pago !== "Pagada")
-        .reduce((a, c) => a + Number(c.saldo), 0)
-    : 0;
-
   return (
     <div>
       {onVolver && (
@@ -402,6 +395,12 @@ export default function CuentasPorCobrar({ onVolver }) {
       {error && (
         <div style={{ background: "#fdecea", color: COLOR_ROJO, padding: "10px 14px", borderRadius: 8, marginBottom: 16, fontSize: 13 }}>
           {error}
+        </div>
+      )}
+
+      {aviso && (
+        <div style={{ background: "#E8F7EF", color: "#1e7e34", padding: "10px 14px", borderRadius: 8, marginBottom: 16, fontSize: 13, fontWeight: 600 }}>
+          {aviso}
         </div>
       )}
 
@@ -471,6 +470,21 @@ export default function CuentasPorCobrar({ onVolver }) {
         </div>
       )}
 
+      {/* Barra de selección: aparece cuando marcas facturas con las casillas */}
+      {seleccionadas.length > 0 && (
+        <div style={{ background: "#FFF8EC", border: "1px solid #F0DFB8", borderRadius: 9, padding: "10px 14px", marginBottom: 14, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <div style={{ fontSize: 13 }}>
+            <b>{seleccionadas.length}</b> {seleccionadas.length === 1 ? "factura marcada" : "facturas marcadas"} de <b>{clienteSeleccionado}</b> · saldo <b style={{ color: COLOR_ROJO }}>{formatoCOP(saldoSeleccion)}</b>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button style={btnSecundario} onClick={() => setSeleccion([])}>Quitar selección</button>
+            <button style={btnRojo} onClick={abrirAbonoGeneral}>
+              {seleccionadas.length === 1 ? "Abonar" : "Abono general"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {cargando ? (
         <p>Cargando cuentas por cobrar...</p>
       ) : cuentasFiltradas.length === 0 ? (
@@ -484,6 +498,15 @@ export default function CuentasPorCobrar({ onVolver }) {
           <table className="cxc-tabla" style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ background: COLOR_FONDO, textAlign: "left" }}>
+                <th style={{ ...thStyle, width: 32 }}>
+                  <input
+                    type="checkbox"
+                    checked={todasMarcadas}
+                    disabled={!puedeMarcarTodas}
+                    onChange={alternarTodas}
+                    title={puedeMarcarTodas ? "Marcar todas las pendientes" : "Filtra por un cliente para marcar todas sus facturas"}
+                  />
+                </th>
                 <th style={thStyle}>Cliente</th>
                 <th style={thStyle}>Folio</th>
                 <th style={thStyle}>Fecha factura</th>
@@ -496,8 +519,21 @@ export default function CuentasPorCobrar({ onVolver }) {
               </tr>
             </thead>
             <tbody>
-              {cuentasFiltradas.map((c) => (
-                <tr key={c.venta_id} style={{ borderTop: "1px solid #eee" }}>
+              {cuentasFiltradas.map((c) => {
+                const otroCliente = clienteSeleccionado && c.cliente_nombre !== clienteSeleccionado;
+                return (
+                <tr key={c.venta_id} style={{ borderTop: "1px solid #eee", background: seleccion.includes(c.venta_id) ? "#FFF8EC" : "transparent" }}>
+                  <td style={tdStyle}>
+                    {c.estado_pago !== "Pagada" && (
+                      <input
+                        type="checkbox"
+                        checked={seleccion.includes(c.venta_id)}
+                        disabled={otroCliente}
+                        onChange={() => alternarSeleccion(c)}
+                        title={otroCliente ? `Ya marcaste facturas de ${clienteSeleccionado}` : "Marcar para abono general"}
+                      />
+                    )}
+                  </td>
                   <td style={tdStyle}>{c.cliente_nombre}</td>
                   <td style={tdStyle}>
                     {c.folio}
@@ -540,11 +576,12 @@ export default function CuentasPorCobrar({ onVolver }) {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
             <tfoot>
               <tr style={{ background: COLOR_FONDO, borderTop: "2px solid #DDD8CF" }}>
-                <td style={{ ...tdStyle, fontWeight: 700 }} colSpan={4}>
+                <td style={{ ...tdStyle, fontWeight: 700 }} colSpan={5}>
                   Totales ({cuentasFiltradas.length} {cuentasFiltradas.length === 1 ? "factura" : "facturas"})
                 </td>
                 <td style={{ ...tdStyle, textAlign: "right", fontWeight: 700 }}>{formatoCOP(totalesFiltrados.total)}</td>
@@ -639,115 +676,14 @@ export default function CuentasPorCobrar({ onVolver }) {
         </ModalFondo>
       )}
 
-      {/* Modal: registrar abono */}
-      {modalAbono && (
-        <ModalFondo onClose={() => setModalAbono(null)}>
-          <form onSubmit={guardarAbono} style={modal}>
-            <h2 style={{ color: COLOR_ROJO, marginTop: 0 }}>Registrar abono</h2>
-            <p style={{ color: "#555", fontSize: 14, margin: "0 0 10px" }}>
-              {modalAbono.cliente_nombre} — Folio {modalAbono.folio}
-            </p>
-            <div style={{ background: "#fff", border: "1px solid #DDD8CF", borderRadius: 9, padding: 12, marginBottom: 14, fontSize: 13 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                <span style={{ color: "#777" }}>Total de la factura</span>
-                <span>{formatoCOP(modalAbono.total)}</span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                <span style={{ color: "#777" }}>Ya cobrado</span>
-                <span style={{ color: "#1e7e34" }}>{formatoCOP(modalAbono.total_cobrado)}</span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, borderTop: "1px solid #eee", paddingTop: 6, marginTop: 6 }}>
-                <span>Debe en esta factura</span>
-                <span style={{ color: COLOR_ROJO }}>{formatoCOP(modalAbono.saldo)}</span>
-              </div>
-              {montoAbono > 0 && (
-                <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginTop: 6 }}>
-                  <span>{saldoDespues < 0 ? "Abono mayor al saldo por" : "Quedaría debiendo"}</span>
-                  <span style={{ color: saldoDespues <= 0 ? "#1e7e34" : "#b8860b" }}>{formatoCOP(Math.abs(saldoDespues))}</span>
-                </div>
-              )}
-              {deudaTotalClienteModal !== Number(modalAbono.saldo) && (
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#777", marginTop: 8 }}>
-                  <span>Deuda total del cliente (todas sus facturas)</span>
-                  <span>{formatoCOP(deudaTotalClienteModal)}</span>
-                </div>
-              )}
-            </div>
-
-            <CampoForm label="Monto del abono">
-              <input
-                type="number"
-                inputMode="numeric"
-                required
-                min="1"
-                step="1"
-                autoFocus
-                value={formAbono.monto}
-                onChange={(e) => setFormAbono((f) => ({ ...f, monto: e.target.value }))}
-                style={campo}
-              />
-            </CampoForm>
-
-            <CampoForm label="Fecha y hora">
-              <input
-                type="datetime-local"
-                required
-                value={formAbono.fecha}
-                onChange={(e) => setFormAbono((f) => ({ ...f, fecha: e.target.value }))}
-                style={campo}
-              />
-            </CampoForm>
-
-            <CampoForm label="Método de pago">
-              <select
-                value={formAbono.metodo_pago}
-                onChange={(e) => setFormAbono((f) => ({ ...f, metodo_pago: e.target.value, cuenta: "" }))}
-                style={campo}
-              >
-                {METODOS_PAGO.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </CampoForm>
-
-            {formAbono.metodo_pago !== "efectivo" && (
-              <CampoForm label="Entró a la cuenta">
-                <select
-                  value={formAbono.cuenta}
-                  onChange={(e) => setFormAbono((f) => ({ ...f, cuenta: e.target.value }))}
-                  style={campo}
-                >
-                  <option value="">Selecciona...</option>
-                  {Object.entries(CUENTAS).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {k} — {v}
-                    </option>
-                  ))}
-                </select>
-              </CampoForm>
-            )}
-
-            <CampoForm label="Concepto">
-              <input
-                type="text"
-                value={formAbono.concepto}
-                onChange={(e) => setFormAbono((f) => ({ ...f, concepto: e.target.value }))}
-                style={campo}
-              />
-            </CampoForm>
-
-            <div style={filaBotones}>
-              <button type="button" style={{ ...btnSecundario, ...botonModal }} onClick={() => setModalAbono(null)}>
-                Cancelar
-              </button>
-              <button type="submit" style={{ ...btnRojo, ...botonModal }}>
-                Guardar abono
-              </button>
-            </div>
-          </form>
-        </ModalFondo>
+      {/* Ventana de abono: una factura ("Abonar") o varias marcadas ("Abono general"), con uno o varios métodos de pago */}
+      {abonoFacturas && (
+        <AbonoGeneral
+          tipo="cxc"
+          facturas={abonoFacturas}
+          onClose={() => setAbonoFacturas(null)}
+          onGuardado={abonoGuardado}
+        />
       )}
 
       {/* Modal: historial de abonos */}

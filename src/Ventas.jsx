@@ -441,6 +441,8 @@ export default function Ventas() {
     if (!venta.cliente_id) { alert('Selecciona un cliente'); return }
     if (items.length === 0) { alert('Agrega al menos un producto'); return }
     if (items.some(i => !i.producto_id || !i.cantidad)) { alert('Completa todos los productos'); return }
+    // NUEVO: una venta de contado por transferencia debe decir a qué cuenta entró el dinero
+    if (venta.tipo === 'venta' && venta.estado === 'contado' && venta.metodo_pago === 'transferencia' && !venta.tipo_cuenta) { alert('Elige a qué cuenta entró la transferencia (Tipo de cuenta)'); return }
 
     for (const item of items) {
       const totalLotes = item.lotes_usados.reduce((s, l) => s + (parseFloat(l.cantidad_usada) || 0), 0)
@@ -473,7 +475,8 @@ export default function Ventas() {
         cliente_id: venta.cliente_id,
         cliente_nombre: cliente?.empresa || '',
         metodo_pago,
-        tipo_cuenta: venta.tipo_cuenta || null,
+        // NUEVO: la cuenta solo se guarda si es venta de contado por transferencia (si cambias a efectivo, se limpia)
+        tipo_cuenta: (venta.tipo === 'venta' && estado === 'contado' && metodo_pago === 'transferencia') ? (venta.tipo_cuenta || null) : null,
         vendedor: vendedor_nombre,
         comision_porcentaje: comision_porcentaje || 0,
         comision_valor,
@@ -532,6 +535,8 @@ export default function Ventas() {
   // Si alguien la factura dos veces, la segunda falla porque ya no es una remisión pendiente.
   const facturarRemision = async () => {
     if (facturandoRef.current) return // ignora el 2º clic
+    // NUEVO: una factura de contado por transferencia debe decir a qué cuenta entró el dinero
+    if (datosFactura.estado === 'contado' && datosFactura.metodo_pago === 'transferencia' && !datosFactura.tipo_cuenta) { alert('Elige a qué cuenta entró la transferencia (Tipo de cuenta)'); return }
     facturandoRef.current = true
     setFacturando(true)
     const v = ventaAFacturar
@@ -541,7 +546,8 @@ export default function Ventas() {
         p_venta: v.id,
         p_estado: estado,
         p_metodo_pago: estado === 'credito' ? null : datosFactura.metodo_pago,
-        p_tipo_cuenta: datosFactura.tipo_cuenta || null
+        // NUEVO: la cuenta solo viaja si es contado por transferencia
+        p_tipo_cuenta: (estado === 'contado' && datosFactura.metodo_pago === 'transferencia') ? (datosFactura.tipo_cuenta || null) : null
       }))
       const nuevoFolio = res?.folio
 

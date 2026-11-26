@@ -4,6 +4,7 @@ import {
   XAxis, YAxis, Tooltip, Legend, CartesianGrid, LabelList, ReferenceLine,
 } from 'recharts'
 import { supabase } from '../supabase'
+import ReporteFinanzasNuevo, { VISTAS_FINANZAS } from './ReporteFinanzas'
 
 const MapaVentas = lazy(() => import('./MapaVentas'))
 
@@ -20,14 +21,16 @@ const FUENTES = {
 
 const MODULOS = [
   {
-    id: 'finanzas', nombre: 'Finanzas', desc: 'Caja, gastos y cartera.',
-    secciones: [
-      { id: 'flujo', nombre: 'Flujo de caja', desc: 'Ingresos, egresos y saldo mes a mes.' },
-      { id: 'categorias', nombre: 'Gastos por categoría', desc: 'En qué se va el dinero.' },
-      { id: 'cartera', nombre: 'Cartera', desc: 'Por cobrar, vencido y por pagar.' },
-      { id: 'dashboard', nombre: 'Dashboard final', desc: 'Resumen de todo el módulo.' },
-    ],
-  },
+  id: 'finanzas', nombre: 'Finanzas', desc: 'Caja, gastos y cartera.',
+  secciones: [
+    { id: 'flujo', nombre: 'Flujo de caja', desc: 'Ingresos, egresos y saldo mes a mes.' },
+    { id: 'ingresos', nombre: 'Ingresos', desc: 'Facturado vs recibido, por cliente, producto y cuenta.' },
+    { id: 'categorias', nombre: 'Gastos por categoría', desc: 'En qué se va el dinero.' },
+    { id: 'cartera', nombre: 'Cartera', desc: 'Por cobrar, vencido y por pagar.' },
+    { id: 'pagar', nombre: 'Cuentas por pagar', desc: 'Proveedores, compromisos de pago y vencimientos.' },
+    { id: 'dashboard', nombre: 'Dashboard final', desc: 'Resumen de todo el módulo.' },
+  ],
+},
   {
     id: 'ventas', nombre: 'Ventas', desc: 'Ventas, productos, clientes y vendedores.', fuente: 'ventas',
     secciones: [
@@ -2060,6 +2063,7 @@ export default function ReportesHome({ onSalir }) {
   const enReporte = !!(mod && nav.vista)
   const esPBI = enReporte && mod.id === 'finanzas' && nav.vista === 'dashboard'
   const esGen = enReporte && mod.id !== 'finanzas'
+  const esNuevo = enReporte && mod.id === 'finanzas' && VISTAS_FINANZAS.includes(nav.vista)
   const A = enReporte ? anio : hoy.getFullYear()
   const M = enReporte ? mes : null
   const fin = useMemo(() => calcFin(datos, A, M, esPBI ? cat : null), [datos, A, M, cat, esPBI])
@@ -2089,7 +2093,7 @@ export default function ReportesHome({ onSalir }) {
       </div>
 
       {/* filtros: solo dentro de un reporte (el dashboard final trae sus propios segmentadores) */}
-      {enReporte && !esPBI && !esGen && (
+      {enReporte && !esPBI && !esGen && !esNuevo && (
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
           <select value={anio} onChange={(e) => { setAnio(Number(e.target.value)); setMes(null) }} style={{ padding: 6, borderRadius: 6, fontWeight: 700 }}>
             {[0, 1, 2].map((i) => { const y = hoy.getFullYear() - i; return <option key={y}>{y}</option> })}
@@ -2139,7 +2143,11 @@ export default function ReportesHome({ onSalir }) {
 
       {/* reporte a pantalla completa */}
       {enReporte && (mod.id === 'finanzas'
-        ? (esPBI ? <DashboardPBI k={fin} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} /> : <ReporteFinanzas vista={nav.vista} k={fin} />)
+        ? (esNuevo
+            ? <ReporteFinanzasNuevo vista={nav.vista} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />
+            : esPBI
+              ? <DashboardPBI k={fin} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />
+              : <ReporteFinanzas vista={nav.vista} k={fin} />)
         : nav.vista === 'ubicacion'
           ? <DashboardUbicacion rows={datos.fuentes.vend?.rows || []} error={datos.fuentes.vend?.error} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} />
           : nav.vista === 'inventario'

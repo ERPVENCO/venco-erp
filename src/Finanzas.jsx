@@ -4,9 +4,11 @@ import ModalEliminar from './ModalEliminar'
 import CuentasPorPagar from './CuentasPorPagar'
 import CuentasPorCobrar from './CuentasPorCobrar'
 import { Saldos, Extracto } from './CuentasSaldos' // NUEVO (1/4)
+import Balance from './CajaBalance' // NUEVO: Balance con saldos iniciales y transferencias (misma fuente que Saldos y Extracto)
+import PagoMultiple, { pagoVacio, errorDePago, columnasEgreso } from './PagoMultiple' // NUEVO: forma de pago con varios métodos
 
 const CUENTAS = { '1': 'Bancolombia Yohe', '2': 'Bancolombia Manu', '3': 'Nequi Yohe' }
-const hoyISO = () => new Date().toISOString().split('T')[0]
+const hoyISO = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' })
 const primerDiaMes = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().split('T')[0] }
 // NUEVO: registra en la tabla auditoria, igual que Ventas y Compras. Si falla, no interrumpe la operación.
 const auditar = async (accion, tabla, descripcion, datosAnteriores = null) => {
@@ -20,8 +22,6 @@ const auditar = async (accion, tabla, descripcion, datosAnteriores = null) => {
     console.error('Auditoría:', e)
   }
 }
-// NUEVO: Compras guarda "transferencia cuenta 1" en metodo_pago (sin columna de cuenta). Esto saca el número.
-const cuentaDeMetodo = (m) => { const x = /transferencia cuenta (\d)/i.exec(m || ''); return x ? x[1] : null }
 
 export default function Finanzas() {
   const [seccion, setSeccion] = useState('menu')
@@ -344,64 +344,6 @@ function Ingresos({ desde, hasta }) {
 }
 
 // ─────────────────────────────────────────────
-// Bloque reutilizable: forma de pago con división efectivo + 2 transferencias
-// ─────────────────────────────────────────────
-function CamposPago({ form, setForm, inp, lbl }) {
-  return (
-    <>
-      <div>
-        <label style={lbl}>FORMA DE PAGO</label>
-        <select value={form.forma_pago} onChange={e => setForm({ ...form, forma_pago: e.target.value })} style={inp}>
-          <option value="efectivo">Efectivo</option>
-          <option value="transferencia">Transferencia</option>
-          <option value="ambos">Ambos</option>
-        </select>
-      </div>
-      <div>
-        <label style={lbl}>VALOR TOTAL</label>
-        <input type="number" value={form.valor_total} onChange={e => setForm({ ...form, valor_total: e.target.value })} placeholder="0" style={inp} />
-      </div>
-
-      {form.forma_pago === 'ambos' && (
-        <div>
-          <label style={lbl}>MONTO EN EFECTIVO</label>
-          <input type="number" value={form.monto_efectivo} onChange={e => setForm({ ...form, monto_efectivo: e.target.value })} placeholder="0" style={inp} />
-        </div>
-      )}
-
-      {(form.forma_pago === 'transferencia' || form.forma_pago === 'ambos') && (
-        <>
-          <div>
-            <label style={lbl}>MONTO TRANSFERENCIA 1</label>
-            <input type="number" value={form.monto_transferencia_1} onChange={e => setForm({ ...form, monto_transferencia_1: e.target.value })} placeholder="0" style={inp} />
-          </div>
-          <div>
-            <label style={lbl}>TIPO DE CUENTA 1</label>
-            <select value={form.tipo_cuenta_1} onChange={e => setForm({ ...form, tipo_cuenta_1: e.target.value })} style={inp}>
-              <option value="">Selecciona...</option>
-              {Object.entries(CUENTAS).map(([k, v]) => <option key={k} value={k}>{k} — {v.toUpperCase()}</option>)}
-            </select>
-          </div>
-          <div>
-            <label style={lbl}>MONTO TRANSFERENCIA 2</label>
-            <input type="number" value={form.monto_transferencia_2} onChange={e => setForm({ ...form, monto_transferencia_2: e.target.value })} placeholder="0 (opcional)" style={inp} />
-          </div>
-          <div>
-            <label style={lbl}>TIPO DE CUENTA 2</label>
-            <select value={form.tipo_cuenta_2} onChange={e => setForm({ ...form, tipo_cuenta_2: e.target.value })} style={inp}>
-              <option value="">Selecciona...</option>
-              {Object.entries(CUENTAS).map(([k, v]) => <option key={k} value={k}>{k} — {v.toUpperCase()}</option>)}
-            </select>
-          </div>
-        </>
-      )}
-    </>
-  )
-}
-
-const sumaPago = (form) => (parseFloat(form.monto_efectivo) || 0) + (parseFloat(form.monto_transferencia_1) || 0) + (parseFloat(form.monto_transferencia_2) || 0)
-
-// ─────────────────────────────────────────────
 // Selector de categoría (a nivel de módulo — si se define dentro de Egresos,
 // React lo vuelve a montar en cada tecla y el input pierde el foco)
 // ─────────────────────────────────────────────
@@ -462,10 +404,11 @@ function Egresos({ desde, hasta }) {
   const [mostrarFormGasto, setMostrarFormGasto] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [egresoAEliminar, setEgresoAEliminar] = useState(null)
+  const [avisoCredito, setAvisoCredito] = useState('')
 
-  const egresoVacio = { fecha: hoyISO(), recibe: '', categoria_id: '', forma_pago: 'efectivo', valor_total: '', monto_efectivo: '', monto_transferencia_1: '', tipo_cuenta_1: '', monto_transferencia_2: '', tipo_cuenta_2: '', factura_proveedor: '', compra_id: '' }
+  const egresoVacio = { fecha: hoyISO(), recibe: '', categoria_id: '', valor_total: '', pago: pagoVacio(), factura_proveedor: '', compra_id: '' }
   const [facturasPendientes, setFacturasPendientes] = useState([])
-  const gastoVacio = { fecha: hoyISO(), detalle: '', categoria_id: '', estado: 'contado', forma_pago: 'efectivo', valor_total: '', monto_efectivo: '', monto_transferencia_1: '', tipo_cuenta_1: '', monto_transferencia_2: '', tipo_cuenta_2: '', factura_soporte: '' }
+  const gastoVacio = { fecha: hoyISO(), detalle: '', categoria_id: '', estado: 'contado', valor_total: '', pago: pagoVacio(), factura_soporte: '', acreedor: '' }
 
   const [formEgreso, setFormEgreso] = useState(egresoVacio)
   const [formGasto, setFormGasto] = useState(gastoVacio)
@@ -530,26 +473,21 @@ function Egresos({ desde, hasta }) {
     setCategorias(data || [])
   }
 
-  const validarPago = (form) => {
-    const total = parseFloat(form.valor_total) || 0
-    if (total <= 0) { alert('Ingresa el valor total'); return false }
-    if (form.forma_pago === 'efectivo') return true // todo el valor total es efectivo, no hay nada que sumar
-    const suma = sumaPago(form)
-    if (Math.abs(suma - total) > 0.01) {
-      alert(`La suma de efectivo + transferencias (${suma.toLocaleString('es-CO')}) debe ser igual al valor total (${total.toLocaleString('es-CO')})`)
-      return false
-    }
-    return true
-  }
-
   const guardarEgreso = async () => {
     if (!formEgreso.recibe) { alert('Ingresa quién recibe el pago'); return }
-    if (!validarPago(formEgreso)) return
+    const errPago = errorDePago(formEgreso.pago, formEgreso.valor_total)
+    if (errPago) { alert(errPago); return }
+    const total = parseFloat(formEgreso.valor_total)
+    // Si el egreso paga una factura, no puede superar lo que falta por pagar de ella
+    if (formEgreso.compra_id) {
+      const fac = facturasPendientes.find(f => f.compra_id === formEgreso.compra_id)
+      if (fac && total > Number(fac.saldo) + 0.005) {
+        alert(`El pago (${total.toLocaleString('es-CO')}) supera el saldo de la factura ${fac.folio} (${Number(fac.saldo).toLocaleString('es-CO')})`)
+        return
+      }
+    }
     setGuardando(true)
     const categoria = categorias.find(c => c.id === formEgreso.categoria_id)
-    const montoEfectivo = formEgreso.forma_pago === 'efectivo'
-      ? parseFloat(formEgreso.valor_total) || 0
-      : (formEgreso.monto_efectivo ? parseFloat(formEgreso.monto_efectivo) : 0)
     const { error } = await supabase.from('egresos').insert([{
       compra_id: formEgreso.compra_id || null,
       tipo_registro: 'egreso',
@@ -557,15 +495,9 @@ function Egresos({ desde, hasta }) {
       recibe: formEgreso.recibe,
       categoria_id: formEgreso.categoria_id || null,
       categoria_nombre: categoria?.nombre || null,
-      metodo_pago: formEgreso.forma_pago,
-      valor_total: parseFloat(formEgreso.valor_total),
-      monto: parseFloat(formEgreso.valor_total),
-      monto_efectivo: montoEfectivo,
-      monto_transferencia_1: formEgreso.monto_transferencia_1 ? parseFloat(formEgreso.monto_transferencia_1) : 0,
-      tipo_cuenta_1: formEgreso.tipo_cuenta_1 || null,
-      monto_transferencia_2: formEgreso.monto_transferencia_2 ? parseFloat(formEgreso.monto_transferencia_2) : 0,
-      tipo_cuenta_2: formEgreso.tipo_cuenta_2 || null,
-      tipo_cuenta: formEgreso.tipo_cuenta_1 || null,
+      valor_total: total,
+      monto: total,
+      ...columnasEgreso(formEgreso.pago, total),
       factura_proveedor: formEgreso.factura_proveedor || null,
       fecha: formEgreso.fecha
     }])
@@ -590,9 +522,13 @@ function Egresos({ desde, hasta }) {
     }
   }
 
-  const guardarGasto = async () => {
-    if (!formGasto.detalle) { alert('Ingresa el detalle del gasto'); return }
-    if (!validarPago(formGasto)) return
+  // Un gasto a crédito NO descuenta ninguna cuenta: queda como deuda en Cuentas por Pagar (folio GAS-xxxx)
+  // y la plata sale solo cuando se paga con un abono.
+  const guardarGastoCredito = async () => {
+    const total = parseFloat(formGasto.valor_total) || 0
+    if (total <= 0) { alert('Ingresa el valor total'); return }
+    const acreedor = formGasto.acreedor.trim()
+    if (!acreedor) { alert('Indica a quién se le debe'); return }
     if (esCategoriaMantenimiento(formGasto.categoria_id) && !mantenimiento.completado) {
       alert('Completa los datos de mantenimiento (equipo, tipo, realizado por) antes de guardar')
       setMostrarModalMantenimiento(true)
@@ -600,9 +536,57 @@ function Egresos({ desde, hasta }) {
     }
     setGuardando(true)
     const categoria = categorias.find(c => c.id === formGasto.categoria_id)
-    const montoEfectivoGasto = formGasto.forma_pago === 'efectivo'
-      ? parseFloat(formGasto.valor_total) || 0
-      : (formGasto.monto_efectivo ? parseFloat(formGasto.monto_efectivo) : 0)
+    // Si el acreedor es uno de tus proveedores, se enlaza con él; si no, queda solo el nombre
+    const prov = proveedores.find(p => (p.empresa || '').trim().toLowerCase() === acreedor.toLowerCase())
+    const { data: { user } } = await supabase.auth.getUser()
+    const { data, error } = await supabase.rpc('registrar_gasto_credito', {
+      p_fecha: formGasto.fecha,
+      p_detalle: formGasto.detalle,
+      p_categoria_id: formGasto.categoria_id || null,
+      p_categoria_nombre: categoria?.nombre || null,
+      p_acreedor: acreedor,
+      p_proveedor_id: prov?.id || null,
+      p_total: total,
+      p_soporte: formGasto.factura_soporte || null,
+      p_usuario: user?.email || null
+    })
+    if (error) { alert('Error: ' + error.message); setGuardando(false); return }
+
+    if (esCategoriaMantenimiento(formGasto.categoria_id)) {
+      const { error: errMant } = await supabase.from('mantenimientos').insert([{
+        egreso_id: null,
+        fecha: formGasto.fecha,
+        equipo: mantenimiento.equipo,
+        tipo_mantenimiento: mantenimiento.tipo_mantenimiento,
+        costo: total,
+        realizado_por: mantenimiento.realizado_por || null,
+        observaciones: mantenimiento.observaciones || null,
+        proxima_fecha_programada: mantenimiento.proxima_fecha_programada || null
+      }])
+      if (errMant) { alert('El gasto se guardó, pero hubo un error registrando el mantenimiento: ' + errMant.message) }
+    }
+
+    await auditar('GASTO A CRÉDITO', 'compras', `${data?.folio} — ${formGasto.detalle} — a ${acreedor} — $${total.toLocaleString('es-CO')}`)
+    setAvisoCredito(`✅ Gasto a crédito registrado como ${data?.folio}. No descontó ninguna cuenta: queda en Cuentas por Pagar hasta que lo pagues.`)
+    setMostrarFormGasto(false)
+    setFormGasto(gastoVacio)
+    setMantenimiento(mantenimientoVacio)
+    setGuardando(false)
+  }
+
+  const guardarGasto = async () => {
+    if (!formGasto.detalle) { alert('Ingresa el detalle del gasto'); return }
+    if (formGasto.estado === 'credito') { await guardarGastoCredito(); return }
+    const errPago = errorDePago(formGasto.pago, formGasto.valor_total)
+    if (errPago) { alert(errPago); return }
+    if (esCategoriaMantenimiento(formGasto.categoria_id) && !mantenimiento.completado) {
+      alert('Completa los datos de mantenimiento (equipo, tipo, realizado por) antes de guardar')
+      setMostrarModalMantenimiento(true)
+      return
+    }
+    setGuardando(true)
+    const categoria = categorias.find(c => c.id === formGasto.categoria_id)
+    const total = parseFloat(formGasto.valor_total)
     const { data, error } = await supabase.from('egresos').insert([{
       compra_id: null,
       tipo_registro: 'gasto',
@@ -611,15 +595,9 @@ function Egresos({ desde, hasta }) {
       categoria_id: formGasto.categoria_id || null,
       categoria_nombre: categoria?.nombre || null,
       estado: formGasto.estado,
-      metodo_pago: formGasto.forma_pago,
-      valor_total: parseFloat(formGasto.valor_total),
-      monto: parseFloat(formGasto.valor_total),
-      monto_efectivo: montoEfectivoGasto,
-      monto_transferencia_1: formGasto.monto_transferencia_1 ? parseFloat(formGasto.monto_transferencia_1) : 0,
-      tipo_cuenta_1: formGasto.tipo_cuenta_1 || null,
-      monto_transferencia_2: formGasto.monto_transferencia_2 ? parseFloat(formGasto.monto_transferencia_2) : 0,
-      tipo_cuenta_2: formGasto.tipo_cuenta_2 || null,
-      tipo_cuenta: formGasto.tipo_cuenta_1 || null,
+      valor_total: total,
+      monto: total,
+      ...columnasEgreso(formGasto.pago, total),
       factura_soporte: formGasto.factura_soporte || null,
       fecha: formGasto.fecha
     }]).select()
@@ -779,6 +757,12 @@ function Egresos({ desde, hasta }) {
         </div>
       </div>
 
+      {avisoCredito && (
+        <div style={{ background: '#E8F7EF', color: '#1A9156', padding: '10px 14px', borderRadius: 8, marginBottom: 14, fontSize: 13, fontWeight: 600 }}>
+          {avisoCredito}
+        </div>
+      )}
+
       {/* Formulario de Egreso (pago a proveedor) */}
       {mostrarFormEgreso && (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 20, marginBottom: 16 }}>
@@ -799,7 +783,10 @@ function Egresos({ desde, hasta }) {
             <div><label style={lbl}>RECIBE</label><input value={formEgreso.recibe} onChange={e => setFormEgreso({...formEgreso, recibe: e.target.value})} placeholder="Nombre de quien recibe" style={inp} /></div>
             <CategoriaSelector categorias={categorias} value={formEgreso.categoria_id} onChange={v => setFormEgreso({...formEgreso, categoria_id: v})} onCategoriaCreada={onCategoriaCreada} inp={inp} lbl={lbl} />
             <div><label style={lbl}>FACTURA N° DEL PROVEEDOR</label><input value={formEgreso.factura_proveedor} onChange={e => setFormEgreso({...formEgreso, factura_proveedor: e.target.value})} placeholder="N° de factura" style={inp} /></div>
-            <CamposPago form={formEgreso} setForm={setFormEgreso} inp={inp} lbl={lbl} />
+            <div><label style={lbl}>VALOR TOTAL</label><input type="number" value={formEgreso.valor_total} onChange={e => setFormEgreso({...formEgreso, valor_total: e.target.value})} placeholder="0" style={inp} /></div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <PagoMultiple total={formEgreso.valor_total} value={formEgreso.pago} onChange={p => setFormEgreso(f => ({ ...f, pago: p }))} inp={inp} lbl={lbl} verbo="Salió de la cuenta" mayus />
+            </div>
           </div>
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
             <button onClick={() => { setMostrarFormEgreso(false); setFormEgreso(egresoVacio) }} style={{ padding: '8px 16px', border: '1px solid #DDD8CF', borderRadius: 7, background: 'none', cursor: 'pointer', fontSize: 13 }}>Cancelar</button>
@@ -835,12 +822,28 @@ function Egresos({ desde, hasta }) {
               </div>
             )}
             <div style={{ gridColumn: '1 / -1' }}><label style={lbl}>FACTURA SOPORTE DE PAGO</label><input value={formGasto.factura_soporte} onChange={e => setFormGasto({...formGasto, factura_soporte: e.target.value})} placeholder="N° de factura o soporte" style={inp} /></div>
-            <CamposPago form={formGasto} setForm={setFormGasto} inp={inp} lbl={lbl} />
+            <div><label style={lbl}>VALOR TOTAL</label><input type="number" value={formGasto.valor_total} onChange={e => setFormGasto({...formGasto, valor_total: e.target.value})} placeholder="0" style={inp} /></div>
+            {formGasto.estado === 'credito' ? (
+              <div style={{ gridColumn: '1 / -1', background: '#FEF3DC', borderRadius: 7, padding: 12 }}>
+                <label style={lbl}>A QUIÉN SE LE DEBE (ACREEDOR)</label>
+                <input list="lista-acreedores" value={formGasto.acreedor} onChange={e => setFormGasto({...formGasto, acreedor: e.target.value})} placeholder="Nombre de la persona o empresa" style={inp} />
+                <datalist id="lista-acreedores">
+                  {proveedores.map(p => <option key={p.id} value={p.empresa} />)}
+                </datalist>
+                <div style={{ fontSize: 12, color: '#C07D00', marginTop: 8, lineHeight: 1.45 }}>
+                  Un gasto a crédito <b>no descuenta ninguna cuenta ahora</b>. Queda como deuda en Cuentas por Pagar (folio GAS-) y la plata sale solo cuando lo pagues con un abono, en efectivo, transferencia o ambos. Puedes escribir un nombre nuevo o elegir uno de tus proveedores.
+                </div>
+              </div>
+            ) : (
+              <div style={{ gridColumn: '1 / -1' }}>
+                <PagoMultiple total={formGasto.valor_total} value={formGasto.pago} onChange={p => setFormGasto(f => ({ ...f, pago: p }))} inp={inp} lbl={lbl} verbo="Salió de la cuenta" mayus />
+              </div>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
             <button onClick={() => { setMostrarFormGasto(false); setFormGasto(gastoVacio); setMantenimiento(mantenimientoVacio) }} style={{ padding: '8px 16px', border: '1px solid #DDD8CF', borderRadius: 7, background: 'none', cursor: 'pointer', fontSize: 13 }}>Cancelar</button>
             <button onClick={guardarGasto} disabled={guardando} style={{ padding: '8px 16px', background: '#B22222', color: '#fff', border: 'none', borderRadius: 7, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>
-              {guardando ? 'Guardando...' : 'Guardar gasto'}
+              {guardando ? 'Guardando...' : formGasto.estado === 'credito' ? 'Guardar gasto a crédito' : 'Guardar gasto'}
             </button>
           </div>
         </div>
@@ -895,156 +898,11 @@ function Egresos({ desde, hasta }) {
         </div>
       )}
       <div style={{ fontSize: 11, color: '#9A8E85', marginTop: 8 }}>
-        Nota: los egresos con etiqueta "Compra" vienen automáticos de Compras y solo se pueden eliminar revirtiendo la compra allá, para no descuadrar el inventario. Los "Abono CxP" vienen del módulo Cuentas por Pagar. Los de "Nómina" vienen de Empleados → Nómina y se eliminan desde allí.
+        Nota: los egresos con etiqueta "Compra" vienen automáticos de Compras y solo se pueden eliminar revirtiendo la compra allá, para no descuadrar el inventario. Los "Abono CxP" vienen del módulo Cuentas por Pagar. Los de "Nómina" vienen de Empleados → Nómina y se eliminan desde allí. Los gastos a crédito no aparecen aquí hasta que se pagan: mientras tanto están en Cuentas por Pagar (folio GAS-).
       </div>
     </div>
   )
 }
 
-// ─────────────────────────────────────────────
-// BALANCE (consultas separadas, sin depender de relaciones embebidas)
-// ─────────────────────────────────────────────
-function Balance({ desde, hasta }) {
-  const [totalIngresos, setTotalIngresos] = useState(0)
-  const [totalEgresos, setTotalEgresos] = useState(0)
-  const [porCuenta, setPorCuenta] = useState({})
-  const [reservadoPorCuenta, setReservadoPorCuenta] = useState({})
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  useEffect(() => { cargar() }, [desde, hasta])
-
-  const cargar = async () => {
-    setLoading(true)
-    setError('')
-
-    const { data: ingresos, error: errIng } = await supabase
-      .from('ingresos').select('*') // NUEVO: '*' para leer también tipo_cuenta de los ingresos manuales
-      .gte('fecha', desde).lte('fecha', hasta + 'T23:59:59')
-
-    const { data: egresos, error: errEgr } = await supabase
-      .from('egresos').select('monto, metodo_pago, tipo_cuenta, monto_efectivo, monto_transferencia_1, tipo_cuenta_1, monto_transferencia_2, tipo_cuenta_2')
-      .gte('fecha', desde).lte('fecha', hasta + 'T23:59:59')
-
-    // Dinero reservado para provisiones laborales (prima, cesantías, intereses, vacaciones), por cuenta.
-    // Es el acumulado apartado desde Empleados → Nómina → Provisiones; no es un gasto ni depende del rango de fechas.
-    const { data: reservas } = await supabase
-      .from('nomina_provisiones')
-      .select('valor, nomina_apartados(cuenta)')
-      .eq('estado', 'apartada')
-    const reservado = {}
-    for (const r of reservas || []) {
-      const k = r.nomina_apartados?.cuenta
-      if (!k) continue
-      reservado[k] = (reservado[k] || 0) + (Number(r.valor) || 0)
-    }
-    setReservadoPorCuenta(reservado)
-
-    if (errIng || errEgr) {
-      setError((errIng || errEgr).message)
-      setLoading(false)
-      return
-    }
-
-    const ventaIds = [...new Set((ingresos || []).map(i => i.venta_id).filter(Boolean))]
-    let ventasMap = {}
-    if (ventaIds.length > 0) {
-      const { data: ventas } = await supabase.from('ventas').select('id, tipo_cuenta').in('id', ventaIds)
-      ventasMap = Object.fromEntries((ventas || []).map(v => [v.id, v]))
-    }
-
-    const sumIngresos = (ingresos || []).reduce((s, i) => s + (i.monto || 0), 0)
-    const sumEgresos = (egresos || []).reduce((s, e) => s + (e.monto || 0), 0)
-
-    const cuentasResumen = {}
-    for (const key of Object.keys(CUENTAS)) cuentasResumen[key] = { ingresos: 0, egresos: 0 }
-    cuentasResumen['efectivo'] = { ingresos: 0, egresos: 0 }
-
-    for (const i of ingresos || []) {
-      const cuenta = i.tipo_cuenta || ventasMap[i.venta_id]?.tipo_cuenta || 'efectivo' // NUEVO: primero la cuenta del propio ingreso
-      if (!cuentasResumen[cuenta]) cuentasResumen[cuenta] = { ingresos: 0, egresos: 0 }
-      cuentasResumen[cuenta].ingresos += i.monto || 0
-    }
-    for (const e of egresos || []) {
-      // Si el egreso tiene el pago dividido, se reparte por cuenta; si no, va todo a tipo_cuenta o efectivo
-      if ((e.monto_efectivo || e.monto_transferencia_1 || e.monto_transferencia_2)) {
-        if (e.monto_efectivo) cuentasResumen['efectivo'].egresos += e.monto_efectivo
-        if (e.monto_transferencia_1 && e.tipo_cuenta_1) {
-          if (!cuentasResumen[e.tipo_cuenta_1]) cuentasResumen[e.tipo_cuenta_1] = { ingresos: 0, egresos: 0 }
-          cuentasResumen[e.tipo_cuenta_1].egresos += e.monto_transferencia_1
-        }
-        if (e.monto_transferencia_2 && e.tipo_cuenta_2) {
-          if (!cuentasResumen[e.tipo_cuenta_2]) cuentasResumen[e.tipo_cuenta_2] = { ingresos: 0, egresos: 0 }
-          cuentasResumen[e.tipo_cuenta_2].egresos += e.monto_transferencia_2
-        }
-      } else {
-        const cuenta = e.tipo_cuenta || cuentaDeMetodo(e.metodo_pago) || 'efectivo' // NUEVO: compras por transferencia
-        if (!cuentasResumen[cuenta]) cuentasResumen[cuenta] = { ingresos: 0, egresos: 0 }
-        cuentasResumen[cuenta].egresos += e.monto || 0
-      }
-    }
-
-    setTotalIngresos(sumIngresos)
-    setTotalEgresos(sumEgresos)
-    setPorCuenta(cuentasResumen)
-    setLoading(false)
-  }
-
-  const balance = totalIngresos - totalEgresos
-
-  if (loading) return <div style={{ textAlign: 'center', padding: 40, color: '#9A8E85' }}>Cargando...</div>
-  if (error) return <div style={{ textAlign: 'center', padding: 40, color: '#B22222' }}>Error cargando el balance: {error}</div>
-
-  return (
-    <div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 14, marginBottom: 20 }}>
-        <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 18, borderLeft: '3px solid #1A9156' }}>
-          <div style={{ fontSize: 11, color: '#9A8E85', marginBottom: 6 }}>Total ingresos</div>
-          <div style={{ fontSize: 22, fontWeight: 700, color: '#1A9156' }}>${totalIngresos.toLocaleString('es-CO')}</div>
-        </div>
-        <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 18, borderLeft: '3px solid #B22222' }}>
-          <div style={{ fontSize: 11, color: '#9A8E85', marginBottom: 6 }}>Total egresos</div>
-          <div style={{ fontSize: 22, fontWeight: 700, color: '#B22222' }}>${totalEgresos.toLocaleString('es-CO')}</div>
-        </div>
-        <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 18, borderLeft: `3px solid ${balance >= 0 ? '#1A5FA8' : '#B22222'}` }}>
-          <div style={{ fontSize: 11, color: '#9A8E85', marginBottom: 6 }}>Balance del periodo</div>
-          <div style={{ fontSize: 22, fontWeight: 700, color: balance >= 0 ? '#1A5FA8' : '#B22222' }}>${balance.toLocaleString('es-CO')}</div>
-        </div>
-      </div>
-
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>Balance por cuenta</div>
-      <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, overflow: 'hidden' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead>
-            <tr style={{ background: '#F4F1ED' }}>
-              {['Cuenta', 'Ingresos', 'Egresos', 'Balance', 'Reservado (provisiones)', 'Disponible'].map(h => (
-                <th key={h} style={{ padding: '9px 16px', fontSize: 10, color: '#9A8E85', textAlign: 'left', borderBottom: '1px solid #DDD8CF', fontWeight: 500 }}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {Object.entries(porCuenta).map(([key, v]) => {
-              const nombre = key === 'efectivo' ? 'Efectivo' : (CUENTAS[key] || key)
-              const bal = v.ingresos - v.egresos
-              const reservado = reservadoPorCuenta[key] || 0
-              if (v.ingresos === 0 && v.egresos === 0 && reservado === 0) return null
-              return (
-                <tr key={key} style={{ borderBottom: '1px solid #DDD8CF' }}>
-                  <td style={{ padding: '10px 16px', fontSize: 13, fontWeight: 600 }}>{nombre}</td>
-                  <td style={{ padding: '10px 16px', fontSize: 13, color: '#1A9156', fontFamily: 'monospace' }}>${v.ingresos.toLocaleString('es-CO')}</td>
-                  <td style={{ padding: '10px 16px', fontSize: 13, color: '#B22222', fontFamily: 'monospace' }}>${v.egresos.toLocaleString('es-CO')}</td>
-                  <td style={{ padding: '10px 16px', fontSize: 13, fontWeight: 700, fontFamily: 'monospace', color: bal >= 0 ? '#1A5FA8' : '#B22222' }}>${bal.toLocaleString('es-CO')}</td>
-                  <td style={{ padding: '10px 16px', fontSize: 13, fontFamily: 'monospace', color: '#C07D00' }}>${reservado.toLocaleString('es-CO')}</td>
-                  <td style={{ padding: '10px 16px', fontSize: 13, fontWeight: 700, fontFamily: 'monospace', color: bal - reservado >= 0 ? '#1A9156' : '#B22222' }}>${(bal - reservado).toLocaleString('es-CO')}</td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
-      <div style={{ fontSize: 11, color: '#9A8E85', marginTop: 8 }}>
-        "Reservado" es dinero apartado para provisiones laborales desde Empleados → Nómina → Provisiones (acumulado, no depende de las fechas). No es un gasto: sigue en la cuenta, pero no está disponible.
-      </div>
-    </div>
-  )
-}
+// El Balance ahora vive en CajaBalance.jsx (importado arriba) y calcula los saldos con saldosCaja.js,
+// la misma fuente que "Cuentas y saldos" y "Extracto".
