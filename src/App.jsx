@@ -1,25 +1,36 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, lazy, Suspense } from 'react'
 import { supabase } from './supabase'
-import PanelGeneral from './PanelGeneral'
-import MateriaPrima from './MateriaPrima'
-import Clientes from './Clientes'
-import Vendedores from './Vendedores'
-import Proveedores from './Proveedores'
-import ProductoTerminado from './ProductoTerminado'
-import Ventas from './Ventas'
-import Compras from './Compras'
-import Manufactura from './Manufactura'
-import Finanzas from './Finanzas'
-import Calidad from './Calidad'
-import ReportesHome from './reportes/ReportesHome'
 import Login from './Login'
 import InstalarApp from './InstalarApp'
-import Empleados from './Empleados'
-import ControlInventarios from './ControlInventarios'
 import VozAsistente from './VozAsistente'
 import { publicarRecepcionVoz, emitirComandoVoz, solicitarAperturaRecepcion } from './vozBus'
 
+// =========================================================
+// MÓDULOS CON CARGA DIFERIDA (cada uno es su propio chunk)
+// =========================================================
+const PanelGeneral = lazy(() => import('./PanelGeneral'))
+const MateriaPrima = lazy(() => import('./MateriaPrima'))
+const Clientes = lazy(() => import('./Clientes'))
+const Vendedores = lazy(() => import('./Vendedores'))
+const Proveedores = lazy(() => import('./Proveedores'))
+const ProductoTerminado = lazy(() => import('./ProductoTerminado'))
+const Ventas = lazy(() => import('./Ventas'))
+const Compras = lazy(() => import('./Compras'))
+const Manufactura = lazy(() => import('./Manufactura'))
+const Finanzas = lazy(() => import('./Finanzas'))
+const Calidad = lazy(() => import('./Calidad'))
+const ReportesHome = lazy(() => import('./reportes/ReportesHome'))
+const Empleados = lazy(() => import('./Empleados'))
+const ControlInventarios = lazy(() => import('./ControlInventarios'))
+
 const SIDEBAR_WIDTH = 220
+
+// Mensaje mientras se descarga un módulo
+const CargandoModulo = () => (
+  <div style={{ padding: 40, textAlign: 'center', fontSize: 14, color: '#9A8E85' }}>
+    Cargando módulo...
+  </div>
+)
 
 // =========================================================
 // PERMISOS POR ROL
@@ -330,7 +341,7 @@ export default function App() {
   )
 
   const renderContenido = () => (
-    <>
+    <Suspense fallback={<CargandoModulo />}>
       {moduloActivo === 'dashboard' && <PanelGeneral />}
       {moduloActivo === 'materia_prima' && <MateriaPrima />}
       {moduloActivo === 'producto_terminado' && <ProductoTerminado />}
@@ -345,16 +356,20 @@ export default function App() {
       {moduloActivo === 'reportes' && <ReportesHome />}
       {moduloActivo === 'calidad' && <Calidad />}
       {moduloActivo === 'control_inventarios' && <ControlInventarios esGerencia={rol === 'admin'} />}
-    </>
+    </Suspense>
   )
+
+  // Reportes se muestra a pantalla completa, sin sidebar
   if (moduloActivo === 'reportes') {
-  return (
-    <div style={{ minHeight: '100vh', background: '#F4F1ED' }}>
-      <ReportesHome onSalir={() => setModulo('dashboard')} />
-      {vozAsistente}
-    </div>
-  )
-}
+    return (
+      <div style={{ minHeight: '100vh', background: '#F4F1ED' }}>
+        <Suspense fallback={<CargandoModulo />}>
+          <ReportesHome onSalir={() => setModulo('dashboard')} />
+        </Suspense>
+        {vozAsistente}
+      </div>
+    )
+  }
 
   // =========================================================
   // PC
