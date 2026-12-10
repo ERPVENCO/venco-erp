@@ -78,6 +78,15 @@ export default function Ventas() {
   // Detecta pantalla táctil — así una ventana de PC angosta no activa el scroll de tabla
   const [isMobile] = useState(() => window.matchMedia('(pointer: coarse)').matches)
 
+  // NUEVO (CRM): pedidos confirmados del cliente elegido que aún no tienen remisión/factura
+  const [pedidosCli, setPedidosCli] = useState([])
+  const [pedidoSel, setPedidoSel] = useState('')   // pedido del CRM al que se enlaza este documento
+  // NUEVO (CRM): pestaña "Pedidos pendientes" (por confirmar y confirmados sin remisión/factura)
+  const [pedidosCrm, setPedidosCrm] = useState([])
+  const [pedidoDetalle, setPedidoDetalle] = useState(null)   // { p, items }
+  const [accionPedido, setAccionPedido] = useState(null)     // id del pedido en proceso (evita doble clic)
+  const pedidoPreferidoRef = useRef(null)                    // pedido con el que se abre el formulario
+
   // Edición
   const [editandoId, setEditandoId] = useState(null)
   const [ventaOriginal, setVentaOriginal] = useState(null)
@@ -123,7 +132,34 @@ export default function Ventas() {
   const addBackRef = useRef({})      // lote_id -> cantidad que la venta en edición ya había consumido
   useEffect(() => { itemsRef.current = items }, [items])
 
-  useEffect(() => { cargar(); cargarClientes(); cargarProductos(); cargarVendedores() }, [])
+  useEffect(() => { cargar(); cargarClientes(); cargarProductos(); cargarVendedores(); cargarPedidosCrm() }, [])
+
+  // NUEVO (CRM): al elegir el cliente, se buscan sus pedidos confirmados sin remisión/factura.
+  // Se deja elegido el más antiguo (el mismo que el sistema enlazaría solo) y, si el pedido
+  // tiene vendedor, ese vendedor queda puesto en la venta.
+  useEffect(() => {
+    if (!mostrarForm || editandoId || !venta.cliente_id) { setPedidosCli([]); setPedidoSel(''); return }
+    let vivo = true
+    ;(async () => {
+      const { data, error } = await supabase.from('crm_pedidos').select('*')
+        .eq('cliente_id', venta.cliente_id).is('venta_id', null).eq('cancelado', false)
+        .or('aprobado_en.not.is.null,requiere_aprobacion.eq.false')
+        .order('creado_en', { ascending: true })
+      if (!vivo) return
+      if (error) { setPedidosCli([]); setPedidoSel(''); return } // si el CRM no está instalado, la venta sigue normal
+      setPedidosCli(data || [])
+      // Si el formulario se abrió desde "Pedidos pendientes", se deja ese pedido; si no, el más antiguo
+      const preferido = pedidoPreferidoRef.current
+      pedidoPreferidoRef.current = null
+      const elegido = (preferido && (data || []).find(x => x.id === preferido)) || (data || [])[0]
+      setPedidoSel(elegido ? elegido.id : '')
+      if (elegido?.vendedor_id && vendedores.some(v => v.id === elegido.vendedor_id)) {
+        setVenta(prev => ({ ...prev, vendedor_id: elegido.vendedor_id }))
+      }
+      if (preferido && elegido) cargarProductosDelPedido(elegido)
+    })()
+    return () => { vivo = false }
+  }, [venta.cliente_id, mostrarForm, editandoId, vendedores])
 
   const ventaVacia = () => ({ tipo: 'venta', estado: 'contado', cliente_id: '', vendedor_id: '', metodo_pago: 'efectivo', tipo_cuenta: '', descuento: 0, iva: false, observaciones: '', fecha_vencimiento: '', fecha: fechaLocalHoy() })
 
@@ -154,6 +190,73 @@ export default function Ventas() {
   const cargarVendedores = async () => {
     const { data } = await supabase.from('vendedores').select('*').eq('activo', true).order('nombre')
     setVendedores(data || [])
+  }
+
+  // ── NUEVO (CRM): pedidos pendientes dentro de Ventas ──
+  const cargarPedidosCrm = async () => {
+    const { data, error } = await supabase.from('vista_crm_pedidos').select('*')
+      .in('estado_calculado', ['por_aprobar', 'confirmado'])
+      .order('creado_en', { ascending: true })
+    setPedidosCrm(error ? [] : (data || []))
+  }
+
+  const verPedidoCrm = async (p) => {
+    const { data } = await supabase.from('crm_pedido_items').select('*').eq('pedido_id', p.id)
+    setPedidoDetalle({ p, items: data || [] })
+  }
+
+  const avisarVendedorPedido = async (p, texto) => {
+    if (p.vendedor_id) await supabase.from('crm_notificaciones').insert({ para: 'vendedor', vendedor_id: p.vendedor_id, texto })
+  }
+
+  const confirmarPedidoCrm = async (p) => {
+    if (accionPedido) return
+    setAccionPedido(p.id)
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      const { data, error } = await supabase.from('crm_pedidos')
+        .update({ aprobado_en: new Date().toISOString(), aprobado_por: user?.email || 'gerencia' })
+        .eq('id', p.id).is('aprobado_en', null).is('venta_id', null).eq('cancelado', false).select()
+      if (error) throw new Error(error.message)
+      if (!data.length) alert('Este pedido ya cambió (lo confirmaron, lo cancelaron o lo eliminó el vendedor). Se actualiza la lista.')
+      else await avisarVendedorPedido(p, `Tu pedido #${p.numero} de ${p.cliente_nombre} fue confirmado`)
+    } catch (e) {
+      alert('No se pudo confirmar el pedido: ' + e.message)
+    } finally {
+      setAccionPedido(null)
+      cargarPedidosCrm()
+    }
+  }
+
+  const rechazarPedidoCrm = async (p) => {
+    if (accionPedido) return
+    if (!window.confirm(`¿Rechazar el pedido #${p.numero} de ${p.cliente_nombre}? El vendedor recibirá un aviso.`)) return
+    setAccionPedido(p.id)
+    try {
+      const { data, error } = await supabase.from('crm_pedidos').update({ cancelado: true }).eq('id', p.id).is('venta_id', null).select()
+      if (error) throw new Error(error.message)
+      if (data.length) await avisarVendedorPedido(p, `Tu pedido #${p.numero} de ${p.cliente_nombre} fue rechazado`)
+    } catch (e) {
+      alert('No se pudo rechazar el pedido: ' + e.message)
+    } finally {
+      setAccionPedido(null)
+      cargarPedidosCrm()
+    }
+  }
+
+  // Abre el formulario de venta/remisión ya con el cliente, el vendedor y los productos del pedido
+  const crearDesdePedido = (p, tipo) => {
+    pedidoPreferidoRef.current = p.id
+    setEditandoId(null)
+    setVentaOriginal(null)
+    addBackRef.current = {}
+    setItems([])
+    setPedidosCli([])
+    setPedidoSel('')
+    const vend = p.vendedor_id && vendedores.some(v => v.id === p.vendedor_id) ? p.vendedor_id : ''
+    setVenta({ ...ventaVacia(), tipo, cliente_id: p.cliente_id, vendedor_id: vend, observaciones: p.observaciones || '' })
+    setMostrarForm(true)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   const siguienteFolioGuia = async () => {
@@ -293,6 +396,49 @@ export default function Ventas() {
 
   const eliminarItem = (index) => setItems(prevItems => prevItems.filter((_, i) => i !== index))
 
+  // ── NUEVO (CRM): cliente, vendedor y pedido ──
+  // Al elegir el cliente, el vendedor sale solo: el vendedor asignado a ese cliente.
+  const elegirCliente = (id) => {
+    const c = clientes.find(x => x.id === id)
+    const vend = c?.vendedor_id && vendedores.some(v => v.id === c.vendedor_id) ? c.vendedor_id : ''
+    setVenta(prev => ({ ...prev, cliente_id: id, vendedor_id: vend }))
+  }
+
+  const elegirPedido = (id) => {
+    setPedidoSel(id)
+    const p = pedidosCli.find(x => x.id === id)
+    if (p?.vendedor_id && vendedores.some(v => v.id === p.vendedor_id)) {
+      setVenta(prev => ({ ...prev, vendedor_id: p.vendedor_id }))
+    }
+  }
+
+  // Carga en la venta los productos que el vendedor puso en el pedido (luego se asignan los lotes FIFO)
+  const cargarProductosDelPedido = async (pedidoDirecto) => {
+    const p = pedidoDirecto || pedidosCli.find(x => x.id === pedidoSel)
+    if (!p) return
+    if (!pedidoDirecto && items.length > 0 && !window.confirm('Esto reemplaza los productos que ya agregaste. ¿Continuar?')) return
+    const { data, error } = await supabase.from('crm_pedido_items').select('*').eq('pedido_id', p.id)
+    if (error) { alert('No se pudieron leer los productos del pedido: ' + error.message); return }
+    const nuevos = []
+    const faltantes = []
+    for (const it of (data || [])) {
+      const prod = productos.find(pr => pr.id === it.producto_id)
+      if (!prod) { faltantes.push(it.nombre_producto); continue }
+      const cant = parseFloat(it.cantidad) || 0
+      const precio = parseFloat(it.precio_unitario) || prod.precio_kg || 0
+      nuevos.push({
+        producto_id: prod.id, nombre_producto: prod.nombre, codigo_producto: prod.codigo,
+        cantidad: String(cant), unidad: it.unidad || prod.unidad || 'kg', precio_lista: 1,
+        precio_unitario: precio, subtotal: cant * precio, lotes_disponibles: [], lotes_usados: []
+      })
+    }
+    if (faltantes.length) alert('Estos productos del pedido ya no están disponibles y no se cargaron: ' + faltantes.join(', '))
+    setItems(nuevos)
+    if (p.observaciones && !venta.observaciones) setVenta(prev => ({ ...prev, observaciones: p.observaciones }))
+    // los lotes se calculan cuando ya se pintaron los productos
+    setTimeout(() => nuevos.forEach((_, i) => recalcularLotesItem(i)), 80)
+  }
+
   // ── Cálculos ──
   const calcularVendedor = () => {
     if (!venta.vendedor_id) return { comision_valor: 0, vendedor_nombre: '', comision_porcentaje: 0, comision_tipo: '' }
@@ -317,10 +463,13 @@ export default function Ventas() {
 
   // ── Abrir / cerrar formulario ──
   const abrirNuevaVenta = () => {
+    pedidoPreferidoRef.current = null
     setEditandoId(null)
     setVentaOriginal(null)
     addBackRef.current = {}
     setItems([])
+    setPedidosCli([])
+    setPedidoSel('')
     setVenta(ventaVacia())
     setMostrarForm(true)
   }
@@ -330,6 +479,8 @@ export default function Ventas() {
     setItems([])
     setEditandoId(null)
     setVentaOriginal(null)
+    setPedidosCli([])
+    setPedidoSel('')
     addBackRef.current = {}
     setVenta(ventaVacia())
   }
@@ -508,6 +659,16 @@ export default function Ventas() {
         p_items: itemsPayload
       }))
 
+      // NUEVO (CRM): enlazar la venta nueva con el pedido elegido. El sistema ya pudo enlazarla solo
+      // con el pedido más antiguo del cliente; aquí se deja exactamente el que se eligió en el formulario
+      // (o ninguno, si se eligió "Sin pedido"). Si el CRM no está instalado, no pasa nada.
+      if (!editandoId && res?.id) {
+        try {
+          await supabase.from('crm_pedidos').update({ venta_id: null }).eq('venta_id', res.id)
+          if (pedidoSel) await supabase.from('crm_pedidos').update({ venta_id: res.id }).eq('id', pedidoSel)
+        } catch (e) { /* sin CRM: se ignora */ }
+      }
+
       if (editandoId) {
         await supabase.from('auditoria').insert([{
           tabla: 'ventas',
@@ -522,6 +683,7 @@ export default function Ventas() {
       cerrarFormulario()
       cargar()
       cargarProductos()
+      cargarPedidosCrm()
     } catch (e) {
       alert(`Error al guardar: ${e.message}\nNo se modificó nada. Corrige y vuelve a intentar.`)
     } finally {
@@ -576,6 +738,7 @@ export default function Ventas() {
   // La reversión (lotes, stock, saldo del cliente, ingresos) y el borrado ocurren en UNA
   // transacción dentro de la base (eliminar_venta): un segundo intento simultáneo no puede
   // revertir dos veces, y si algo falla no se modifica nada.
+  // NUEVO (CRM): al borrar la venta, la base también elimina su pedido del CRM y avisa al vendedor y a Gerencia.
   const eliminarVenta = async () => {
     if (eliminandoRef.current) return // ignora el 2º clic
     eliminandoRef.current = true
@@ -605,6 +768,7 @@ export default function Ventas() {
       setVentaAEliminar(null)
       cargar()
       cargarProductos()
+      cargarPedidosCrm()
     }
   }
 
@@ -753,8 +917,107 @@ export default function Ventas() {
     return <span style={{ background: ec.bg, color: ec.color, padding: '2px 8px', borderRadius: 20, fontSize: 11, fontWeight: 600 }}>{v.estado}</span>
   }
 
+  // NUEVO (CRM): tabla de pedidos pendientes
+  const nombreVendedorDe = (id) => vendedores.find(v => v.id === id)?.nombre || '—'
+  const tablaPedidos = pedidosCrm.length === 0 ? (
+    <div style={{ textAlign: 'center', padding: 40, color: '#9A8E85', background: '#fff', borderRadius: 9, border: '1px solid #DDD8CF' }}>
+      <div style={{ fontSize: 32, marginBottom: 12 }}>📲</div>
+      <div style={{ fontSize: 14, fontWeight: 600 }}>No hay pedidos pendientes</div>
+      <div style={{ fontSize: 12, marginTop: 4 }}>Aquí aparecen los pedidos que montan los vendedores desde el CRM.</div>
+    </div>
+  ) : (
+    <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, overflow: 'hidden' }}>
+      <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+        <table style={{ width: '100%', minWidth: 820, borderCollapse: 'collapse' }}>
+          <thead>
+            <tr style={{ background: '#F4F1ED' }}>
+              {['Pedido', 'Cliente', 'Vendedor', 'Fecha', 'Entrega', 'Total', 'Estado', 'Acciones'].map(h => (
+                <th key={h} style={{ padding: '9px 16px', fontSize: 10, color: '#9A8E85', textAlign: 'left', borderBottom: '1px solid #DDD8CF', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {pedidosCrm.map(p => {
+              const porConfirmar = p.estado_calculado === 'por_aprobar'
+              const ocupadoP = accionPedido === p.id
+              return (
+                <tr key={p.id} style={{ borderBottom: '1px solid #DDD8CF' }}>
+                  <td style={{ padding: '11px 16px', fontSize: 12, fontFamily: 'monospace', fontWeight: 600, color: '#B22222', whiteSpace: 'nowrap' }}>#{p.numero}</td>
+                  <td style={{ padding: '11px 16px', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>{p.cliente_nombre}</td>
+                  <td style={{ padding: '11px 16px', fontSize: 13, whiteSpace: 'nowrap' }}>{nombreVendedorDe(p.vendedor_id)}</td>
+                  <td style={{ padding: '11px 16px', fontSize: 11, color: '#9A8E85', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                    {new Date(p.creado_en).toLocaleDateString('es-CO', { timeZone: 'America/Bogota' })}
+                  </td>
+                  <td style={{ padding: '11px 16px', fontSize: 11, color: '#9A8E85', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{p.fecha_entrega || '—'}</td>
+                  <td style={{ padding: '11px 16px', fontSize: 13, fontFamily: 'monospace', fontWeight: 600, color: '#1A9156', whiteSpace: 'nowrap' }}>${Number(p.total || 0).toLocaleString()}</td>
+                  <td style={{ padding: '11px 16px', whiteSpace: 'nowrap' }}>
+                    <span style={{ background: porConfirmar ? '#FEF3DC' : '#E8F0FB', color: porConfirmar ? '#C07D00' : '#1A5FA8', padding: '2px 8px', borderRadius: 20, fontSize: 11, fontWeight: 600 }}>
+                      {porConfirmar ? '🕓 Por confirmar' : '✅ Confirmado'}
+                    </span>
+                  </td>
+                  <td style={{ padding: '8px 16px' }}>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button onClick={() => verPedidoCrm(p)} style={{ background: '#E8F0FB', color: '#1A5FA8', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>👁️</button>
+                      {porConfirmar ? (
+                        <>
+                          <button disabled={ocupadoP} onClick={() => confirmarPedidoCrm(p)} style={{ background: '#E8F7EF', color: '#1A9156', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>✅ Confirmar</button>
+                          <button disabled={ocupadoP} onClick={() => rechazarPedidoCrm(p)} style={{ background: '#FCEAEA', color: '#B22222', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>✖️</button>
+                        </>
+                      ) : (
+                        <>
+                          <button onClick={() => crearDesdePedido(p, 'venta')} style={{ background: '#E8F7EF', color: '#1A9156', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>🧾 Facturar</button>
+                          <button onClick={() => crearDesdePedido(p, 'remision')} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>📦 Remisión</button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+
   return (
     <div>
+      {/* Modal: detalle de un pedido pendiente */}
+      {pedidoDetalle && (
+        <div onClick={() => setPedidoDetalle(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999 }}>
+          <div onClick={e => e.stopPropagation()} style={{ background: '#fff', borderRadius: 12, padding: 26, width: 460, maxWidth: '95vw', boxShadow: '0 8px 28px rgba(0,0,0,0.15)', maxHeight: '80vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div style={{ fontSize: 16, fontWeight: 700 }}>Pedido #{pedidoDetalle.p.numero}</div>
+              <span onClick={() => setPedidoDetalle(null)} style={{ cursor: 'pointer', fontSize: 20, color: '#9A8E85' }}>×</span>
+            </div>
+            <div style={{ fontSize: 13, marginBottom: 12 }}>
+              <b>{pedidoDetalle.p.cliente_nombre}</b><br />
+              <span style={{ color: '#9A8E85' }}>Vendedor: {nombreVendedorDe(pedidoDetalle.p.vendedor_id)}{pedidoDetalle.p.fecha_entrega ? ` · Entrega: ${pedidoDetalle.p.fecha_entrega}` : ''}</span>
+            </div>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+              <thead>
+                <tr style={{ background: '#F4F1ED' }}>
+                  {['Producto', 'Cantidad', 'Subtotal'].map(h => <th key={h} style={{ padding: '6px 8px', fontSize: 10, color: '#9A8E85', textAlign: 'left', borderBottom: '1px solid #DDD8CF' }}>{h}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {pedidoDetalle.items.map(i => (
+                  <tr key={i.id} style={{ borderBottom: '1px solid #DDD8CF' }}>
+                    <td style={{ padding: '6px 8px', fontWeight: 500 }}>{i.nombre_producto}</td>
+                    <td style={{ padding: '6px 8px' }}>{i.cantidad} {i.unidad}</td>
+                    <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>${Number(i.subtotal || 0).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 15, fontWeight: 700, borderTop: '1px solid #DDD8CF', paddingTop: 8, marginTop: 8 }}>
+              <span>TOTAL</span><span style={{ fontFamily: 'monospace', color: '#B22222' }}>${Number(pedidoDetalle.p.total || 0).toLocaleString()}</span>
+            </div>
+            {pedidoDetalle.p.observaciones && <div style={{ fontSize: 12, color: '#9A8E85', marginTop: 10 }}>📝 {pedidoDetalle.p.observaciones}</div>}
+          </div>
+        </div>
+      )}
+
       {/* Modal: pedir clave para editar */}
       {pidiendoClave && (
         <div onClick={() => setPidiendoClave(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1001 }}>
@@ -1014,7 +1277,7 @@ export default function Ventas() {
       </div>
 
       <div style={{ display: 'flex', gap: 8, marginBottom: 18 }}>
-        {['todos', 'venta', 'remision'].map(t => (
+        {['todos', 'venta', 'remision', 'pedidos'].map(t => (
           <button key={t} onClick={() => setFiltroTipo(t)} style={{
             padding: '6px 16px', borderRadius: 20, fontSize: 12, fontWeight: 500,
             cursor: 'pointer', border: 'none',
@@ -1022,7 +1285,7 @@ export default function Ventas() {
             color: filtroTipo === t ? '#fff' : '#5A4F47',
             boxShadow: '0 1px 3px rgba(0,0,0,0.08)'
           }}>
-            {t === 'todos' ? 'Todos' : t === 'venta' ? 'Ventas' : 'Remisiones'}
+            {t === 'todos' ? 'Todos' : t === 'venta' ? 'Ventas' : t === 'remision' ? 'Remisiones' : `📲 Pedidos pendientes${pedidosCrm.length ? ` (${pedidosCrm.length})` : ''}`}
           </button>
         ))}
       </div>
@@ -1057,11 +1320,39 @@ export default function Ventas() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <div style={{ gridColumn: '1 / -1' }}>
                 <label style={lbl}>CLIENTE *</label>
-                <select value={venta.cliente_id} onChange={e => setVenta({...venta, cliente_id: e.target.value})} style={inp}>
+                <select value={venta.cliente_id} onChange={e => elegirCliente(e.target.value)} style={inp}>
                   <option value="">Selecciona un cliente...</option>
                   {clientes.map(c => <option key={c.id} value={c.id}>{c.empresa}</option>)}
                 </select>
               </div>
+
+              {/* NUEVO (CRM): pedido del vendedor para este cliente */}
+              {!editandoId && pedidosCli.length > 0 && (
+                <div style={{ gridColumn: '1 / -1', background: '#E8F0FB', borderRadius: 8, padding: 12 }}>
+                  <label style={{ ...lbl, color: '#1A5FA8', fontWeight: 600 }}>📲 PEDIDO DEL VENDEDOR PARA ESTE CLIENTE</label>
+                  <select value={pedidoSel} onChange={e => elegirPedido(e.target.value)} style={inp}>
+                    <option value="">Sin pedido (venta directa)</option>
+                    {pedidosCli.map(p => (
+                      <option key={p.id} value={p.id}>
+                        #{p.numero} · {new Date(p.creado_en).toLocaleDateString('es-CO', { timeZone: 'America/Bogota' })} · ${Number(p.total || 0).toLocaleString()}{p.fecha_entrega ? ` · entrega ${p.fecha_entrega}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+                    {pedidoSel && (
+                      <button onClick={() => cargarProductosDelPedido()} style={{ background: '#1A5FA8', color: '#fff', border: 'none', borderRadius: 7, padding: '6px 12px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+                        📥 Cargar los productos del pedido
+                      </button>
+                    )}
+                    <span style={{ fontSize: 11, color: '#1A5FA8' }}>
+                      {pedidoSel
+                        ? 'Al guardar, este documento queda enlazado al pedido y su estado (Despachado / Entregado) se actualiza solo.'
+                        : 'Sin pedido: el documento no se enlaza a ningún pedido.'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label style={lbl}>FECHA</label>
                 <input type="date" value={venta.fecha} onChange={e => setVenta({...venta, fecha: e.target.value})} style={inp} />
@@ -1072,6 +1363,9 @@ export default function Ventas() {
                   <option value="">Sin vendedor</option>
                   {vendedores.map(v => <option key={v.id} value={v.id}>{v.nombre}</option>)}
                 </select>
+                {!editandoId && venta.vendedor_id && venta.cliente_id && (
+                  <div style={{ fontSize: 10, color: '#1A9156', marginTop: 3 }}>✓ Asignado automáticamente según el cliente (puedes cambiarlo)</div>
+                )}
               </div>
               {venta.tipo === 'venta' && (
                 <div>
@@ -1270,7 +1564,7 @@ export default function Ventas() {
         </div>
       )}
 
-      {loading ? (
+      {filtroTipo === 'pedidos' ? tablaPedidos : loading ? (
         <div style={{ textAlign: 'center', padding: 40, color: '#9A8E85' }}>Cargando...</div>
       ) : ventasFiltradas.length === 0 ? (
         <div style={{ textAlign: 'center', padding: 40, color: '#9A8E85', background: '#fff', borderRadius: 9, border: '1px solid #DDD8CF' }}>

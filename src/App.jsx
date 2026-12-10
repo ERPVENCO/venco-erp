@@ -22,6 +22,7 @@ const Calidad = lazy(() => import('./Calidad'))
 const ReportesHome = lazy(() => import('./reportes/ReportesHome'))
 const Empleados = lazy(() => import('./Empleados'))
 const ControlInventarios = lazy(() => import('./ControlInventarios'))
+const CRMVentas = lazy(() => import('./CRMVentas'))
 
 const SIDEBAR_WIDTH = 220
 
@@ -39,10 +40,12 @@ const CargandoModulo = () => (
 // deja disponible para todos. 'admin' ve todo el sistema.
 const MODULOS_POR_ROL = {
   admin: null, // null = ve todos los módulos, sin filtrar
-  ventas: ['dashboard', 'ventas', 'clientes', 'vendedores', 'reportes'],
+  ventas: ['dashboard', 'ventas', 'clientes', 'vendedores', 'crm', 'reportes'],
   produccion: ['dashboard', 'manufactura', 'materia_prima', 'calidad', 'reportes'],
   bodega: ['dashboard', 'materia_prima', 'producto_terminado', 'reportes'],
   compras: ['dashboard', 'compras', 'proveedores', 'reportes'],
+  // Vendedor (empleado o freelance con correo de acceso en Vendedores): solo su CRM
+  vendedor: ['crm'],
 }
 
 // =========================================================
@@ -64,13 +67,16 @@ const ALIAS_VOZ = {
   reportes: ['informes'],
   calidad: ['recepción', 'recibir', 'recibo'],
   control_inventarios: ['reajuste', 'reajustes', 'ajuste de inventario'],
+  crm: ['comercial', 'prospectos', 'agenda de ventas'],
 }
 
 // Filtra el menú según el rol, y quita separadores que se
-// quedarían sin ningún módulo debajo.
-function filtrarMenuPorRol(menu, rol) {
-  const permitidos = MODULOS_POR_ROL[rol]
-  if (!permitidos) return menu // admin o rol desconocido: sin filtrar
+// quedarían sin ningún módulo debajo. `extra` suma módulos a los del rol
+// (ej. un empleado de producción que además es vendedor ve también el CRM).
+function filtrarMenuPorRol(menu, rol, extra = []) {
+  const base = MODULOS_POR_ROL[rol]
+  if (!base) return menu // admin o rol desconocido: sin filtrar
+  const permitidos = [...base, ...extra]
 
   const filtrado = []
   let ultimoEsSeparador = false
@@ -106,17 +112,25 @@ export default function App() {
   // =========================================================
   const [rol, setRol] = useState(null)
   const [rolCargado, setRolCargado] = useState(false)
+  // Registro de la tabla vendedores que corresponde a este usuario (si existe)
+  const [vendedor, setVendedor] = useState(null)
 
   const cargarRol = async (email) => {
     setRolCargado(false)
-    const { data } = await supabase
-      .from('empleados')
-      .select('rol, activo')
-      .eq('email', email.toLowerCase())
-      .maybeSingle()
+    const correo = email.toLowerCase()
 
-    if (data && data.activo !== false) {
-      setRol(data.rol)
+    const [{ data: emp }, { data: ven }] = await Promise.all([
+      supabase.from('empleados').select('rol, activo').eq('email', correo).maybeSingle(),
+      supabase.from('vendedores').select('*').eq('usuario_email', correo).maybeSingle(),
+    ])
+
+    const vendedorActivo = ven && ven.activo !== false ? ven : null
+    setVendedor(vendedorActivo)
+
+    if (emp && emp.activo !== false) {
+      setRol(emp.rol)
+    } else if (vendedorActivo) {
+      setRol('vendedor') // vendedor freelance (o sin registro de empleado)
     } else {
       setRol(null) // sin registro o desactivado → sin acceso a módulos
     }
@@ -260,7 +274,7 @@ export default function App() {
         <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>Sin acceso asignado</div>
         <div style={{ fontSize: 13, color: '#9A8E85', maxWidth: 360, marginBottom: 20 }}>
           Tu cuenta ({user.email}) no tiene un rol asignado en el sistema, o está desactivada.
-          Contacta al administrador para que te asigne acceso desde el módulo de Empleados.
+          Contacta al administrador para que te asigne acceso desde el módulo de Empleados o Vendedores.
         </div>
         <div
           onClick={() => supabase.auth.signOut()}
@@ -286,6 +300,7 @@ export default function App() {
     { separador: 'VENTAS' },
     { id: 'ventas', nombre: 'Ventas', icon: '🛒' },
     { id: 'clientes', nombre: 'Clientes', icon: '👥' },
+    { id: 'crm', nombre: 'CRM Ventas', icon: '🎯' },
 
     { separador: 'OPERACIONES' },
     { id: 'manufactura', nombre: 'Manufactura', icon: '🏭' },
@@ -304,12 +319,13 @@ export default function App() {
     { id: 'calidad', nombre: 'Calidad', icon: '🔬' }
   ]
 
-  const menu = filtrarMenuPorRol(menuCompleto, rol)
+  const menu = filtrarMenuPorRol(menuCompleto, rol, vendedor ? ['crm'] : [])
 
   // Si el módulo actualmente seleccionado ya no está permitido
   // (por ejemplo, cambió de rol), lo mandamos de vuelta al panel.
   const moduloPermitido = menu.some(m => m.id === modulo)
-  const moduloActivo = moduloPermitido ? modulo : 'dashboard'
+  const primerModulo = menu.find(m => !m.separador)?.id || 'dashboard'
+  const moduloActivo = moduloPermitido ? modulo : primerModulo
 
   // =========================================================
   // ASISTENTE DE VOZ ("Hey Veya")
@@ -327,7 +343,7 @@ export default function App() {
   }
 
   // El asistente se dibuja solo: icono redondo pequeño que se abre al tocarlo (ver VozAsistente.jsx)
-  const vozAsistente = (
+  const vozAsistente = rol === 'vendedor' ? null : (
     <VozAsistente
       productos={materias}
       modulos={modulosVoz}
@@ -353,6 +369,7 @@ export default function App() {
       {moduloActivo === 'finanzas' && <Finanzas />}
       {moduloActivo === 'empleados' && <Empleados />}
       {moduloActivo === 'vendedores' && <Vendedores />}
+      {moduloActivo === 'crm' && <CRMVentas rol={rol} vendedor={vendedor} user={user} />}
       {moduloActivo === 'reportes' && <ReportesHome />}
       {moduloActivo === 'calidad' && <Calidad />}
       {moduloActivo === 'control_inventarios' && <ControlInventarios esGerencia={rol === 'admin'} />}

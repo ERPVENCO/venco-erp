@@ -6,49 +6,51 @@ import {
 import { supabase } from '../supabase'
 
 /* =====================================================================
-   REPORTE DE FINANZAS (un solo archivo)
+   REPORTE DE FINANZAS (parte 1)
    Cada sección es una función más abajo. Para agregar una sección:
    1) escribe su componente (como FlujoCaja), 2) súmala al router del final
    y a VISTAS_FINANZAS, 3) agrégala a la lista `secciones` de Finanzas en ReportesHome.
+   Las partes 2 y 3 (ReporteFinanzas2.jsx y ReporteFinanzas3.jsx) importan de aquí:
+   por eso lo de nivel superior lleva `export`.
    ===================================================================== */
 
 /* ---------- constantes y colores ---------- */
 // Paleta y constantes compartidas por todos los reportes nuevos.
 // (Copiadas de Reportes.jsx para no tocarlo; más adelante Reportes.jsx puede importarlas de aquí.)
-const C = {
+export const C = {
   crema: '#FFF6DC', dorado: '#D9C46A', tarjeta: '#FFFBCC', texto: '#1E1A12',
   verde: '#00B050', rojo: '#E5252A', azul: '#2E75B6', marca: '#B22222', naranja: '#ED7D31',
   saldo: '#A9D18E', cobrar: '#F4B183', pagar: '#9DC3E6',
 }
-const PIE = ['#2E75B6', '#ED7D31', '#A5A5A5', '#70AD47', '#FFC000', '#5B9BD5', '#7F6000', '#C55A9B']
-const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
-const sombraSuave = '0 2px 10px rgba(90,70,0,.10)'
+export const PIE = ['#2E75B6', '#ED7D31', '#A5A5A5', '#70AD47', '#FFC000', '#5B9BD5', '#7F6000', '#C55A9B']
+export const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
+export const sombraSuave = '0 2px 10px rgba(90,70,0,.10)'
 
 /* ---------- formato ---------- */
-const $ = (v) => (v < 0 ? '-$ ' : '$ ') + Math.round(Math.abs(v || 0)).toLocaleString('es-CO')
-const compacto = (v) => {
+export const $ = (v) => (v < 0 ? '-$ ' : '$ ') + Math.round(Math.abs(v || 0)).toLocaleString('es-CO')
+export const compacto = (v) => {
   const a = Math.abs(v || 0), s = v < 0 ? '-' : ''
   if (a >= 1e6) return s + (a / 1e6).toLocaleString('es-CO', { maximumFractionDigits: 1 }) + ' M'
   if (a >= 1e3) return s + Math.round(a / 1e3).toLocaleString('es-CO') + ' k'
   return s + Math.round(a)
 }
-const sum = (rows, k = 'monto') => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0)
+export const sum = (rows, k = 'monto') => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0)
 // variación porcentual de a frente a p (null si no hay base de comparación)
-const variacion = (a, p) => (p > 0 ? ((a - p) / p) * 100 : null)
+export const variacion = (a, p) => (p > 0 ? ((a - p) / p) * 100 : null)
 // opacidad para resaltar el elemento seleccionado en un gráfico
-const atenuar = (sel, v) => (sel === null || sel === v ? 1 : 0.3)
+export const atenuar = (sel, v) => (sel === null || sel === v ? 1 : 0.3)
 
 /* ---------- piezas visuales (base estilo Power BI) ---------- */
 /* ---------- piezas sueltas de gráficos ---------- */
-const rejilla = <CartesianGrid strokeDasharray="2 5" vertical={false} stroke="#e8dfb6" />
-const ejeY = <YAxis tickFormatter={compacto} width={46} tick={{ fontSize: 11, fill: '#6b6652' }} axisLine={false} tickLine={false} />
-const grid = (min = 320) => ({ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(${min}px, 1fr))`, gap: 14, alignItems: 'start' })
-const altoPanel = () => Math.max(230, Math.floor((window.innerHeight - 330) / 2))
-const caja = { background: C.crema, border: '1px solid #E3D79A', borderRadius: 16, boxShadow: sombraSuave, padding: 14 }
+export const rejilla = <CartesianGrid strokeDasharray="2 5" vertical={false} stroke="#e8dfb6" />
+export const ejeY = <YAxis tickFormatter={compacto} width={46} tick={{ fontSize: 11, fill: '#6b6652' }} axisLine={false} tickLine={false} />
+export const grid = (min = 320) => ({ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(${min}px, 1fr))`, gap: 14, alignItems: 'start' })
+export const altoPanel = () => Math.max(230, Math.floor((window.innerHeight - 330) / 2))
+export const caja = { background: C.crema, border: '1px solid #E3D79A', borderRadius: 16, boxShadow: sombraSuave, padding: 14 }
 
 // Degradados para barras y áreas: se ponen como primer hijo del gráfico ({degradados})
 // y se usan con fill="url(#gVerde)", "url(#gRojo)", "url(#gAzul)", "url(#gNaranja)", "url(#gAreaAzul)"
-const degradados = (
+export const degradados = (
   <defs>
     {[['gVerde', C.verde], ['gRojo', C.rojo], ['gAzul', C.azul], ['gNaranja', C.naranja]].map(([id, c]) => (
       <linearGradient key={id} id={id} x1="0" y1="0" x2="0" y2="1">
@@ -68,7 +70,7 @@ const sinUrl = (c) => (c && !String(c).startsWith('url') ? c : null)
 const colorDe = (p) => COLOR_SERIE[p.dataKey] || sinUrl(p.color) || sinUrl(p.payload?.fill) || C.azul
 
 // Tooltip blanco con sombra, como en Power BI
-function TooltipPBI({ active, payload, label, formato = $ }) {
+export function TooltipPBI({ active, payload, label, formato = $ }) {
   if (!active || !payload || !payload.length) return null
   return (
     <div style={{ background: '#fff', border: '1px solid #eadfa9', borderRadius: 10, boxShadow: '0 6px 18px rgba(60,45,0,.18)', padding: '8px 12px', fontSize: 12.5, minWidth: 140 }}>
@@ -83,12 +85,12 @@ function TooltipPBI({ active, payload, label, formato = $ }) {
     </div>
   )
 }
-const tip = <Tooltip content={<TooltipPBI />} cursor={{ fill: 'rgba(217,196,106,.2)' }} />
+export const tip = <Tooltip content={<TooltipPBI />} cursor={{ fill: 'rgba(217,196,106,.2)' }} />
 
 /* ---------- tarjetas ---------- */
 // serie = [{ v: 10 }, { v: 12 }, ...] dibuja un minigráfico debajo del valor
 // ayuda = texto que se abre al tocar el "?" de la tarjeta
-function Kpi({ label, value, color = C.azul, sub, subColor, serie, ayuda }) {
+export function Kpi({ label, value, color = C.azul, sub, subColor, serie, ayuda }) {
   const [abierto, setAbierto] = useState(false)
   return (
     <div style={{ position: 'relative', overflow: 'hidden', background: C.crema, border: '1px solid #E3D79A', borderRadius: 14, boxShadow: sombraSuave, padding: '10px 12px 8px 16px', flex: '1 1 150px', minWidth: 0 }}>
@@ -118,7 +120,7 @@ function Kpi({ label, value, color = C.azul, sub, subColor, serie, ayuda }) {
 }
 
 // Tarjeta con un gráfico de recharts adentro (alto fijo para que la rejilla no baile)
-function Panel({ titulo, nota, children, alto }) {
+export function Panel({ titulo, nota, children, alto }) {
   return (
     <div className="pbi-panel" style={{ ...caja, minWidth: 0 }}>
       {titulo && (
@@ -133,7 +135,7 @@ function Panel({ titulo, nota, children, alto }) {
 }
 
 // Tarjeta para tablas u otro contenido (con scroll en pantalla; al imprimir se muestra completa)
-function Detalle({ titulo, children, alto, ancho }) {
+export function Detalle({ titulo, children, alto, ancho }) {
   return (
     <div className={alto ? 'detalle-largo' : undefined} style={{ ...caja, minWidth: 0, gridColumn: ancho ? '1 / -1' : 'auto' }}>
       <div style={{ fontWeight: 900, fontSize: 14.5, marginBottom: 8 }}>{titulo}</div>
@@ -142,7 +144,7 @@ function Detalle({ titulo, children, alto, ancho }) {
   )
 }
 
-function Tabla({ cols, filas, izq = [] }) {
+export function Tabla({ cols, filas, izq = [] }) {
   return (
     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
       <thead>
@@ -160,7 +162,7 @@ function Tabla({ cols, filas, izq = [] }) {
 }
 
 // Selector tipo "píldora": opciones = [['dia','Día'], ['mes','Mes']]
-function Segmentado({ opciones, valor, onChange }) {
+export function Segmentado({ opciones, valor, onChange }) {
   return (
     <div style={{ display: 'inline-flex', background: '#F1EAD0', borderRadius: 10, padding: 3, gap: 2 }}>
       {opciones.map(([k, n]) => {
@@ -169,6 +171,63 @@ function Segmentado({ opciones, valor, onChange }) {
           <button key={k} onClick={() => onChange(k)} style={{ border: 'none', cursor: 'pointer', borderRadius: 8, padding: '5px 12px', fontWeight: 800, fontSize: 12.5, background: on ? '#fff' : 'transparent', color: on ? C.marca : C.texto, boxShadow: on ? '0 1px 4px rgba(90,70,0,.25)' : 'none' }}>{n}</button>
         )
       })}
+    </div>
+  )
+}
+
+// Ventana lateral con el detalle de lo que se tocó en una gráfica.
+// kpis = [['Total', '$ 1.000'], ...] · desglose = { titulo, items: [{ name, value }] }
+// filtrar = { texto, fn } (botón para filtrar todo el reporte) · exportar = { archivo, hojas }
+// Uso: const [dr, setDr] = useState(null) · onClick de la gráfica: setDr({ titulo, kpis, desglose, cols, filas })
+//      al final del componente: {dr && <VentanaDetalle {...dr} onClose={() => setDr(null)} />}
+export function VentanaDetalle({ titulo, subtitulo, kpis = [], desglose, cols, filas, izq = [], filtrar, exportar, onClose }) {
+  useEffect(() => {
+    const tecla = (e) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', tecla)
+    return () => window.removeEventListener('keydown', tecla)
+  }, [onClose])
+  const maxD = desglose ? Math.max(1, ...desglose.items.map((x) => x.value)) : 1
+  return (
+    <div className="no-print" onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(30,26,18,.45)', zIndex: 3000, display: 'flex', justifyContent: 'flex-end' }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: 'min(660px, 100%)', height: '100%', background: C.crema, boxShadow: '-10px 0 30px rgba(0,0,0,.3)', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ background: C.dorado, padding: '14px 16px', display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontWeight: 900, fontSize: 18 }}>{titulo}</div>
+            {subtitulo && <div style={{ fontSize: 12, fontWeight: 700 }}>{subtitulo}</div>}
+          </div>
+          <button onClick={onClose} style={{ ...botonAccion, padding: '4px 10px' }}>✕</button>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'grid', gap: 12, alignContent: 'start' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
+            {kpis.map(([t, v]) => (
+              <div key={t} style={{ background: '#FFFDF3', border: '1px solid #E3D79A', borderRadius: 10, padding: '8px 10px' }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: '#6b6652' }}>{t}</div>
+                <div style={{ fontSize: 17, fontWeight: 900 }}>{v}</div>
+              </div>
+            ))}
+          </div>
+          {desglose && desglose.items.length > 1 && (
+            <div>
+              <div style={{ fontWeight: 900, fontSize: 13, marginBottom: 6 }}>{desglose.titulo}</div>
+              {desglose.items.map((x, i) => (
+                <div key={x.name} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '3px 0', fontSize: 12.5 }}>
+                  <div style={{ width: 130, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{x.name}</div>
+                  <div style={{ flex: 1, height: 8, borderRadius: 4, background: '#eadfa9' }}><div style={{ width: (x.value / maxD) * 100 + '%', height: '100%', borderRadius: 4, background: PIE[i % PIE.length] }} /></div>
+                  <b style={{ minWidth: 64, textAlign: 'right' }}>{compacto(x.value)}</b>
+                </div>
+              ))}
+            </div>
+          )}
+          {filtrar && <button onClick={() => { filtrar.fn(); onClose() }} style={{ ...botonAccion, background: C.marca, color: '#fff', border: 'none' }}>{filtrar.texto}</button>}
+          <Tabla cols={cols} filas={filas} izq={izq} />
+        </div>
+        {exportar && (
+          <div style={{ padding: 10, borderTop: '1px solid #E3D79A', display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <button onClick={() => descargarXLSX(exportar.archivo, exportar.hojas)} style={botonAccion}>⬇ Excel (.xlsx)</button>
+            <button onClick={onClose} style={botonAccion}>Cerrar</button>
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -288,7 +347,7 @@ function construirXLSX(hojas) {
   return zipSimple(archivos)
 }
 
-function descargarXLSX(archivo, hojas) {
+export function descargarXLSX(archivo, hojas) {
   const bytes = construirXLSX(hojas)
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
   const a = document.createElement('a')
@@ -298,7 +357,7 @@ function descargarXLSX(archivo, hojas) {
   URL.revokeObjectURL(url)
 }
 
-const botonAccion = { background: '#fff', border: '1px solid #E3D79A', borderRadius: 10, padding: '6px 12px', fontWeight: 800, fontSize: 12.5, cursor: 'pointer', boxShadow: sombraSuave }
+export const botonAccion = { background: '#fff', border: '1px solid #E3D79A', borderRadius: 10, padding: '6px 12px', fontWeight: 800, fontSize: 12.5, cursor: 'pointer', boxShadow: sombraSuave }
 
 // Reglas de impresión / PDF: sin barras ni botones, tablas completas y colores de fondo
 const REGLAS_IMP = [
@@ -319,7 +378,7 @@ const REGLAS_IMP = [
 const reglasImp = (prefijo) => REGLAS_IMP.map(([sel, decl]) => sel.split(',').map((s) => prefijo + s.trim()).join(', ') + ` { ${decl} }`).join('\n')
 // Las mismas reglas valen al imprimir (@media print) y en pantalla mientras body tiene la clase "imprimiendo".
 // Esa clase fija el ancho de la página (hoja carta/A4 horizontal), así los gráficos se miden con el ancho real de impresión.
-const CSS_IMPRESION = `@media print {
+export const CSS_IMPRESION = `@media print {
   @page { size: landscape; margin: 10mm; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 ${reglasImp('  ')}
@@ -329,7 +388,7 @@ body.imprimiendo * { -webkit-print-color-adjust: exact; print-color-adjust: exac
 ${reglasImp('body.imprimiendo ')}`
 
 // Imprimir / guardar como PDF: pone el diseño de impresión, espera a que los gráficos se redibujen (y terminen su animación) y abre la impresión.
-function imprimirPagina() {
+export function imprimirPagina() {
   const aviso = document.createElement('div')
   aviso.textContent = 'Preparando la impresión…'
   aviso.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#B22222;color:#fff;padding:8px 18px;border-radius:10px;font-weight:800;z-index:99999;box-shadow:0 4px 14px rgba(0,0,0,.3)'
@@ -341,7 +400,7 @@ function imprimirPagina() {
   setTimeout(limpiar, 5 * 60 * 1000)
 }
 
-// Tres casillas de resumen (saldo del período, cuentas por cobrar y por pagar). fila = true las pone en horizontal (para imprimir).
+// Cartera por cobrar y por pagar (totales) para las casillas del lateral.
 let CACHE_CAR = null
 let EN_CURSO_CAR = null
 function cargarCartera() {
@@ -357,7 +416,7 @@ function cargarCartera() {
   }
   return EN_CURSO_CAR
 }
-function useCartera() {
+export function useCartera() {
   const [d, setD] = useState(() => (CACHE_CAR ? CACHE_CAR.d : { cobrar: null, pagar: null }))
   useEffect(() => {
     let vivo = true
@@ -378,7 +437,7 @@ function useCartera() {
 //   exportar  = { archivo: 'nombre-del-archivo', hojas: [{ nombre, cols, filas, tipos? }] }
 //   kpis      = <Kpi .../> sueltos
 //   children  = <Panel/> y <Detalle/> (la rejilla se arma sola)
-function DashboardBase({ titulo = 'Reporte', anio, setAnio, mes, setMes, filtros = [], lateral, controles, exportar, kpis, nota, children }) {
+export function DashboardBase({ titulo = 'Reporte', anio, setAnio, mes, setMes, filtros = [], lateral, controles, exportar, kpis, nota, children }) {
   const hayFiltro = mes !== null || filtros.some((f) => f.valor != null)
   const activos = [mes !== null ? MESES[mes] : null, ...filtros.map((f) => f.valor)].filter(Boolean)
   const periodoTxt = mes !== null ? `${MESES[mes]} ${anio}` : String(anio)
@@ -449,13 +508,13 @@ let CACHE = null
 const VIGENCIA = 2 * 60 * 1000
 const vigente = () => CACHE && Date.now() - CACHE.t < VIGENCIA
 
-const soloDia = (f) => String(f || '').slice(0, 10)
-const claveCuenta = (c) => { const x = String(c || '').trim().toLowerCase(); return x || 'sin cuenta' }
-const nombreCuenta = (k) => (k === 'efectivo' ? 'Efectivo' : k === 'sin cuenta' ? 'Sin cuenta asignada' : k === '3' ? 'Nequi' : /^\d+$/.test(k) ? 'Cuenta ' + k : k)
+export const soloDia = (f) => String(f || '').slice(0, 10)
+export const claveCuenta = (c) => { const x = String(c || '').trim().toLowerCase(); return x || 'sin cuenta' }
+export const nombreCuenta = (k) => (k === 'efectivo' ? 'Efectivo' : k === 'sin cuenta' ? 'Sin cuenta asignada' : k === '3' ? 'Nequi' : /^\d+$/.test(k) ? 'Cuenta ' + k : k)
 // Tipo de cuenta: Efectivo, Cuenta bancaria (Cuenta 1, Cuenta 2...) o Billetera digital (Nequi = cuenta 3).
-const tipoDeCuenta = (k) => (k === 'efectivo' ? 'Efectivo' : k === '3' ? 'Billetera digital' : k === 'sin cuenta' ? 'Sin cuenta asignada' : 'Cuenta bancaria')
-const COLOR_TIPO = { Efectivo: '#00B050', 'Cuenta bancaria': '#2E75B6', 'Billetera digital': '#ED7D31', 'Sin cuenta asignada': '#A5A5A5' }
-const esEfectivo = (r) => String(r.metodo_pago || '').toLowerCase() === 'efectivo'
+export const tipoDeCuenta = (k) => (k === 'efectivo' ? 'Efectivo' : k === '3' ? 'Billetera digital' : k === 'sin cuenta' ? 'Sin cuenta asignada' : 'Cuenta bancaria')
+export const COLOR_TIPO = { Efectivo: '#00B050', 'Cuenta bancaria': '#2E75B6', 'Billetera digital': '#ED7D31', 'Sin cuenta asignada': '#A5A5A5' }
+export const esEfectivo = (r) => String(r.metodo_pago || '').toLowerCase() === 'efectivo'
 
 // Convierte ingresos, egresos y transferencias en movimientos por cuenta:
 //   ent = entra dinero · sal = sale dinero · tent/tsal = transferencia que entra/sale de la cuenta
@@ -511,7 +570,7 @@ function cargarFinanzas() {
   return EN_CURSO
 }
 
-function useDatosFinanzas() {
+export function useDatosFinanzas() {
   const [d, setD] = useState(() => (vigente() ? { ...CACHE.d, cargando: false } : { ing: [], egr: [], saldos: [], movs: [], error: null, errorSaldos: null, cargando: true }))
   useEffect(() => {
     if (vigente()) return
@@ -522,22 +581,37 @@ function useDatosFinanzas() {
   return d
 }
 
-// Casillas de resumen fijas bajo los filtros: saldo del período (ingresos − egresos), cuentas por cobrar y por pagar.
+// Casillas de resumen fijas bajo los filtros: saldo de caja (el dinero que hay en todas las cuentas),
+// cuentas por cobrar y cuentas por pagar.
+// El saldo es al cierre del período elegido (o a hoy si el período aún no termina), calculado con el saldo inicial,
+// los ingresos, los egresos y las transferencias. NO es el flujo del período (eso se ve en Flujo de caja).
 // extra = casillas adicionales de cada reporte: [['TÍTULO', 'valor', '#color', 'texto pequeño']]
-function ResumenLateral({ anio, mes, cat, fila, extra = [] }) {
+export function ResumenLateral({ anio, mes, fila, extra = [] }) {
   const d = useDatosFinanzas()
   const car = useCartera()
-  const enPer = (r) => { const p = String(r.fecha || '').slice(0, 10).split('-').map(Number); return p[0] === anio && (mes === null || p[1] - 1 === mes) }
-  const saldo = d.cargando || d.error ? null : sum(d.ing.filter(enPer)) - sum(d.egr.filter((r) => enPer(r) && (!cat || r.categoria === cat)))
+  const listo = !d.cargando && !d.error
+  const S = useMemo(() => (listo ? motorSaldos(d) : null), [d, listo])
+  const hoy = diaBogota(new Date().toISOString())
+  const finPer = mes !== null ? iso(anio, mes + 1, 0) : `${anio}-12-31`
+  const corte = finPer < hoy ? finPer : hoy
+  const saldo = S && S.hay ? S.total(sigDia(corte)) : null
+  const sub = saldo != null
+    ? (corte === hoy ? 'Dinero en cajas y cuentas, a hoy' : `Al cierre del ${fechaBonita(corte)}`)
+    : S && S.hay ? `Disponible desde ${fechaBonita(S.desde)}` : listo ? 'Sin saldos registrados' : null
   const val = (x) => (x == null ? '…' : $(x))
-  const cajas = [...extra, ['SALDO DEL PERIODO', val(saldo), C.saldo], ['CUENTAS POR COBRAR', val(car.cobrar), C.cobrar], ['CUENTAS POR PAGAR', val(car.pagar), C.pagar]]
+  const cajas = [
+    ...extra,
+    ['SALDO DE CAJA', saldo == null && listo ? '—' : val(saldo), C.saldo, sub],
+    ['CUENTAS POR COBRAR', val(car.cobrar), C.cobrar],
+    ['CUENTAS POR PAGAR', val(car.pagar), C.pagar],
+  ]
   return (
     <div style={fila ? { display: 'flex', gap: 10 } : { display: 'grid', gap: 7 }}>
-      {cajas.map(([titulo, valor, bg, sub]) => (
+      {cajas.map(([titulo, valor, bg, sub2]) => (
         <div key={titulo} style={{ flex: 1, textAlign: 'center' }}>
           <div style={{ borderTop: '2px solid #222', fontWeight: 900, fontSize: 10, padding: '4px 0 2px', letterSpacing: 0.3 }}>{titulo}</div>
           <div style={{ background: bg, fontSize: fila ? 18 : 15, fontWeight: 900, padding: '5px 4px', boxShadow: sombraSuave, whiteSpace: 'nowrap' }}>{valor}</div>
-          {sub && <div style={{ fontSize: 10, fontWeight: 700, color: '#6b6652', marginTop: 2 }}>{sub}</div>}
+          {sub2 && <div style={{ fontSize: 10, fontWeight: 700, color: '#6b6652', marginTop: 2 }}>{sub2}</div>}
         </div>
       ))}
     </div>
@@ -545,27 +619,27 @@ function ResumenLateral({ anio, mes, cat, fila, extra = [] }) {
 }
 
 /* ---------- SECCIÓN: Flujo de caja ---------- */
-const GRAN = [['dia', 'Día'], ['semana', 'Semana'], ['mes', 'Mes'], ['trimestre', 'Trimestre'], ['anio', 'Año']]
-const NOMBRE_GRAN = { dia: 'día', semana: 'semana', mes: 'mes', trimestre: 'trimestre', anio: 'año' }
-const ANT = { dia: 'día anterior', semana: 'semana anterior', mes: 'mes anterior', trimestre: 'trimestre anterior', anio: 'año anterior' }
+export const GRAN = [['dia', 'Día'], ['semana', 'Semana'], ['mes', 'Mes'], ['trimestre', 'Trimestre'], ['anio', 'Año']]
+export const NOMBRE_GRAN = { dia: 'día', semana: 'semana', mes: 'mes', trimestre: 'trimestre', anio: 'año' }
+export const ANT = { dia: 'día anterior', semana: 'semana anterior', mes: 'mes anterior', trimestre: 'trimestre anterior', anio: 'año anterior' }
 
 const AYUDA_NETO = 'Flujo neto = ingresos − egresos del período. Si es positivo hay SUPERÁVIT: entró más dinero del que salió. Si es negativo hay DÉFICIT: salió más dinero del que entró. Cuenta solo dinero real: una venta a crédito que aún no se cobra no es ingreso.'
 const AYUDA_PROP = 'Cuánto entra por cada $100 que salen. 100 % = entra lo mismo que sale. Más de 100 % es SUPERÁVIT (120 % significa que por cada $100 que salen, entran $120). Menos de 100 % es DÉFICIT.'
 const AYUDA_SALDO = 'Saldo inicial: dinero que había en tus cuentas al empezar el período. Saldo final: dinero al cerrarlo. Se calcula desde la fecha de tu saldo inicial: se suman los ingresos, se restan los egresos y se mueven las transferencias entre cuentas. Si el período empieza antes de esa fecha, el saldo inicial no se puede calcular. El saldo inicial puede ser un ajuste de arranque (incluso negativo) para que los saldos coincidan con lo que realmente hay en tus cuentas.'
 
 // "2026-11-08 ..." -> [2026, 11, 8]
-const partes = (f) => { const s = String(f || '').slice(0, 10); return [Number(s.slice(0, 4)), Number(s.slice(5, 7)), Number(s.slice(8, 10))] }
-const semanaDe = (y, m, d) => Math.floor((Date.UTC(y, m - 1, d) - Date.UTC(y, 0, 1)) / 864e5 / 7)
-const iso = (y, m0, d) => new Date(Date.UTC(y, m0, d)).toISOString().slice(0, 10) // m0: mes desde 0; d=0 es el último día del mes anterior
-const sigDia = (s) => new Date(Date.parse(s + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10)
-const fechaBonita = (s) => String(s).split('-').reverse().join('/')
+export const partes = (f) => { const s = String(f || '').slice(0, 10); return [Number(s.slice(0, 4)), Number(s.slice(5, 7)), Number(s.slice(8, 10))] }
+export const semanaDe = (y, m, d) => Math.floor((Date.UTC(y, m - 1, d) - Date.UTC(y, 0, 1)) / 864e5 / 7)
+export const iso = (y, m0, d) => new Date(Date.UTC(y, m0, d)).toISOString().slice(0, 10) // m0: mes desde 0; d=0 es el último día del mes anterior
+export const sigDia = (s) => new Date(Date.parse(s + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10)
+export const fechaBonita = (s) => String(s).split('-').reverse().join('/')
 
 // Cuentas que siempre se muestran, aunque no tengan movimientos (Efectivo, Cuenta 1, Cuenta 2, Nequi)
-const CUENTAS_FIJAS = ['efectivo', '1', '2', '3']
+export const CUENTAS_FIJAS = ['efectivo', '1', '2', '3']
 
 // Saldo de cada cuenta = saldo inicial (a la fecha en que se registró) + ingresos − egresos ± transferencias desde esa fecha.
 // Lo anterior a la fecha de arranque (la menor fecha de saldo inicial) no cuenta para ninguna cuenta: es el arranque del sistema.
-function motorSaldos(d) {
+export function motorSaldos(d) {
   const porCuenta = {}
   d.movs.forEach((m) => { (porCuenta[m.cuenta] = porCuenta[m.cuenta] || []).push(m) })
   const base = {}
@@ -1160,7 +1234,7 @@ function MovimientoPorCuenta({ anio, mes, setMes }) {
 
 /* ---------- SECCIÓN: Ingresos (facturado vs recibido) ---------- */
 // Las fechas con hora de ventas se guardan en UTC: se pasan al día de Bogotá (UTC-5), igual que en el reporte de Ventas.
-const diaBogota = (v) => {
+export const diaBogota = (v) => {
   const s = String(v || '').trim().replace(' ', 'T')
   if (s.length <= 10) return s
   const d = new Date(/(Z|[+-]\d{2}(:?\d{2})?)$/.test(s) ? s : s + 'Z')
@@ -1552,17 +1626,17 @@ function Ingresos({ anio, setAnio, mes, setMes }) {
 /* ---------- SECCIÓN: Cartera (cuentas por cobrar) ---------- */
 // Cartera NO usa la barra lateral de los otros reportes: es una foto de hoy, con su propio orden:
 // resumen grande arriba, tarjetas por antigüedad que filtran, clientes, calendario de cobro y detalle.
-const BUCKETS = [
+export const BUCKETS = [
   { k: 'por', nombre: 'Por vencer', corto: 'Al día', color: '#2E9E5B' },
   { k: 'b1', nombre: '1 a 30 días vencida', corto: '1–30 d', color: '#E6A800' },
   { k: 'b2', nombre: '31 a 60 días vencida', corto: '31–60 d', color: '#ED7D31' },
   { k: 'b3', nombre: '61 a 90 días vencida', corto: '61–90 d', color: '#E5252A' },
   { k: 'b4', nombre: 'Más de 90 días', corto: '+90 d', color: '#8B1A1A' },
 ]
-const bucketDe = (diasVenc) => (diasVenc <= 0 ? 'por' : diasVenc <= 30 ? 'b1' : diasVenc <= 60 ? 'b2' : diasVenc <= 90 ? 'b3' : 'b4')
-const diasEntre = (a, b) => Math.round((Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5)
-const sumarDias = (f, n) => new Date(Date.parse(f + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10)
-const ddmm = (f) => `${f.slice(8, 10)}/${f.slice(5, 7)}`
+export const bucketDe = (diasVenc) => (diasVenc <= 0 ? 'por' : diasVenc <= 30 ? 'b1' : diasVenc <= 60 ? 'b2' : diasVenc <= 90 ? 'b3' : 'b4')
+export const diasEntre = (a, b) => Math.round((Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5)
+export const sumarDias = (f, n) => new Date(Date.parse(f + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10)
+export const ddmm = (f) => `${f.slice(8, 10)}/${f.slice(5, 7)}`
 
 // Las facturas no traen fecha de vencimiento: si falta, se estima con el plazo de crédito elegido (fecha de la factura + plazo).
 function calcCartera(filas, cobros, plazo, ventana, fBucket, fCli, busca) {

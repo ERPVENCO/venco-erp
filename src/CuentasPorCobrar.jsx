@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase";
 import DocumentoVenta from "./DocumentoVenta";
 import AbonoGeneral from "./AbonoGeneral";
+import AbonoSimple from "./AbonoSimple";
 
 // ------------------------------------------------------------------
 // Ahumados M&Y — Cuentas por Cobrar
@@ -36,6 +37,16 @@ const hoyBogota = () => new Date().toLocaleDateString("en-CA", { timeZone: "Amer
 
 const formatoFechaHora = (valor) => {
   if (!valor) return "—";
+  // Las fechas con hora de ingresos/egresos ya se guardan en hora de Colombia (sin zona horaria).
+  // Se muestran tal cual, sin convertir, para que no cambien según la zona horaria del computador.
+  const texto = String(valor);
+  const sinZona = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(texto);
+  if (sinZona && !/(Z|[+-]\d{2}(:?\d{2})?)$/.test(texto)) {
+    const hora24 = Number(sinZona[4]);
+    const sufijo = hora24 >= 12 ? "p. m." : "a. m.";
+    const hora12 = String(hora24 % 12 || 12).padStart(2, "0");
+    return `${sinZona[3]}/${sinZona[2]}/${sinZona[1]}, ${hora12}:${sinZona[5]} ${sufijo}`;
+  }
   const fecha = new Date(valor);
   if (isNaN(fecha)) return valor;
   return fecha.toLocaleString("es-CO", {
@@ -235,16 +246,24 @@ export default function CuentasPorCobrar({ onVolver }) {
     else setSeleccion(pendientesVisibles.map((c) => c.venta_id));
   }
 
+  // Factura para la ventana de abono + lo que se debe en TODAS las facturas pendientes del mismo tercero
+  const conDeuda = (c) => ({
+    ...aFactura(c),
+    deudaTercero: cuentas
+      .filter((x) => x.cliente_nombre === c.cliente_nombre && x.estado_pago !== "Pagada")
+      .reduce((a, x) => a + Number(x.saldo), 0),
+  });
+
   function abrirAbono(c) {
     setAviso("");
     setError("");
-    setAbonoFacturas([aFactura(c)]);
+    setAbonoFacturas([conDeuda(c)]);
   }
 
   function abrirAbonoGeneral() {
     setAviso("");
     setError("");
-    setAbonoFacturas(seleccionadas.map(aFactura));
+    setAbonoFacturas(seleccionadas.map(conDeuda));
   }
 
   function abonoGuardado(resultado, monto) {
@@ -676,8 +695,16 @@ export default function CuentasPorCobrar({ onVolver }) {
         </ModalFondo>
       )}
 
-      {/* Ventana de abono: una factura ("Abonar") o varias marcadas ("Abono general"), con uno o varios métodos de pago */}
-      {abonoFacturas && (
+      {/* "Abonar" (una factura) abre el formulario individual; varias marcadas con las casillas abren el "Abono general". Los dos aceptan uno o varios métodos de pago */}
+      {abonoFacturas && abonoFacturas.length === 1 && (
+        <AbonoSimple
+          tipo="cxc"
+          factura={abonoFacturas[0]}
+          onClose={() => setAbonoFacturas(null)}
+          onGuardado={abonoGuardado}
+        />
+      )}
+      {abonoFacturas && abonoFacturas.length > 1 && (
         <AbonoGeneral
           tipo="cxc"
           facturas={abonoFacturas}

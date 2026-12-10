@@ -1,10 +1,14 @@
-// src/PanelGeneral.jsx
-//
-// Panel General (pantalla de bienvenida) — reemplaza los KPIs fijos en $0
-// por datos reales, reutilizando las vistas que ya existen para Reportes.
 import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
 import { formatearMoneda, formatearNumero } from './reportes/formato'
+
+// Inicio y fin del día de hoy en Colombia, expresados en UTC
+const rangoHoy = () => {
+  const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' })
+  const inicio = new Date(`${hoy}T00:00:00-05:00`)
+  const fin = new Date(inicio.getTime() + 24 * 60 * 60 * 1000)
+  return { desde: inicio.toISOString().slice(0, 19), hasta: fin.toISOString().slice(0, 19) }
+}
 
 export default function PanelGeneral() {
   const [datos, setDatos] = useState({ ventasHoy: 0, productos: 0, clientes: 0, stockCritico: 0 })
@@ -14,8 +18,11 @@ export default function PanelGeneral() {
     let activo = true
 
     async function cargar() {
+      const { desde, hasta } = rangoHoy()
       const [ventasRes, productosRes, clientesRes, stockRes] = await Promise.all([
-        supabase.from('vista_dashboard_ventas').select('total_dia').single(),
+        supabase.from('ventas').select('total')
+          .eq('tipo', 'venta').neq('estado', 'anulado').not('folio', 'like', 'ANT-%')
+          .gte('creado_en', desde).lt('creado_en', hasta),
         supabase.from('productos').select('id', { count: 'exact', head: true }).eq('activo', true),
         supabase.from('clientes').select('id', { count: 'exact', head: true }),
         supabase.from('vista_dashboard_inventario_productos').select('id', { count: 'exact', head: true }).in('estado', ['bajo', 'agotado']),
@@ -23,7 +30,7 @@ export default function PanelGeneral() {
 
       if (!activo) return
       setDatos({
-        ventasHoy: ventasRes.data?.total_dia ?? 0,
+        ventasHoy: ventasRes.error ? null : ventasRes.data.reduce((s, v) => s + (Number(v.total) || 0), 0),
         productos: productosRes.count ?? 0,
         clientes: clientesRes.count ?? 0,
         stockCritico: stockRes.count ?? 0,
@@ -36,7 +43,7 @@ export default function PanelGeneral() {
   }, [])
 
   const kpis = [
-    { label: 'Ventas hoy', value: cargando ? '...' : formatearMoneda(datos.ventasHoy), icon: '💰', color: '#1A9156' },
+    { label: 'Ventas hoy', value: cargando ? '...' : datos.ventasHoy === null ? '—' : formatearMoneda(datos.ventasHoy), icon: '💰', color: '#1A9156' },
     { label: 'Productos', value: cargando ? '...' : formatearNumero(datos.productos), icon: '📦', color: '#1A5FA8' },
     { label: 'Clientes', value: cargando ? '...' : formatearNumero(datos.clientes), icon: '👥', color: '#6B3FA0' },
     { label: 'Stock crítico', value: cargando ? '...' : formatearNumero(datos.stockCritico), icon: '⚠️', color: '#B22222' },

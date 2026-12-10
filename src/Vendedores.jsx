@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabase'
 import ModalEliminar from './ModalEliminar'
+import CRMPlantillaPrecios from './CRMPlantillaPrecios'
+import CrearAccesoUsuario from './CrearAccesoUsuario'
 
 const CLAVE_EDICION = '1234'
 
@@ -10,6 +12,8 @@ export default function Vendedores() {
   const [mostrarForm, setMostrarForm] = useState(false)
   const [editando, setEditando] = useState(null)
   const [vendedorAEliminar, setVendedorAEliminar] = useState(null)
+  const [vendedorPrecios, setVendedorPrecios] = useState(null) // vendedor al que se le asignan listas de precio
+  const [nPrecios, setNPrecios] = useState({})                 // vendedor_id -> cuántas reglas de precio por producto tiene
 
   // Pedir clave antes de editar (mismo patrón que en Ventas)
   const [pidiendoClave, setPidiendoClave] = useState(null) // vendedor que se quiere editar, pendiente de clave
@@ -20,15 +24,24 @@ export default function Vendedores() {
     nombre: '', telefono: '',
     comision_tipo: 'porcentaje',
     comision_porcentaje: '',
-    comision_valor_fijo: ''
+    comision_valor_fijo: '',
+    tipo: 'vinculado',
+    usuario_email: '',
+    meta_mensual: ''
   })
 
   useEffect(() => { cargar() }, [])
 
   const cargar = async () => {
     setLoading(true)
-    const { data } = await supabase.from('vendedores').select('*').order('nombre')
+    const [{ data }, { data: precios }] = await Promise.all([
+      supabase.from('vendedores').select('*').order('nombre'),
+      supabase.from('crm_precios_producto').select('vendedor_id').limit(20000),
+    ])
     setVendedores(data || [])
+    const m = {}
+    ;(precios || []).forEach(r => { m[String(r.vendedor_id)] = (m[String(r.vendedor_id)] || 0) + 1 })
+    setNPrecios(m)
     setLoading(false)
   }
 
@@ -39,7 +52,10 @@ export default function Vendedores() {
       telefono: v.telefono || '',
       comision_tipo: v.comision_tipo || 'porcentaje',
       comision_porcentaje: v.comision_porcentaje || '',
-      comision_valor_fijo: v.comision_valor_fijo || ''
+      comision_valor_fijo: v.comision_valor_fijo || '',
+      tipo: v.tipo || 'vinculado',
+      usuario_email: v.usuario_email || '',
+      meta_mensual: v.meta_mensual || ''
     })
     setMostrarForm(true)
   }
@@ -47,7 +63,7 @@ export default function Vendedores() {
   const cerrarForm = () => {
     setMostrarForm(false)
     setEditando(null)
-    setNuevo({ nombre: '', telefono: '', comision_tipo: 'porcentaje', comision_porcentaje: '', comision_valor_fijo: '' })
+    setNuevo({ nombre: '', telefono: '', comision_tipo: 'porcentaje', comision_porcentaje: '', comision_valor_fijo: '', tipo: 'vinculado', usuario_email: '', meta_mensual: '' })
   }
 
   // ── Pedir clave para editar ──
@@ -76,14 +92,23 @@ export default function Vendedores() {
       comision_tipo: nuevo.comision_tipo,
       comision_porcentaje: parseFloat(nuevo.comision_porcentaje) || 0,
       comision_valor_fijo: parseFloat(nuevo.comision_valor_fijo) || 0,
+      tipo: nuevo.tipo,
+      usuario_email: nuevo.usuario_email.trim().toLowerCase() || null,
+      meta_mensual: parseFloat(nuevo.meta_mensual) || 0,
     }
+
+    // Mensaje claro si el correo ya lo tiene otro vendedor
+    const msgError = (error) =>
+      error.message.includes('vendedores_usuario_email_uq')
+        ? 'Ese correo de acceso ya está asignado a otro vendedor'
+        : 'Error: ' + error.message
 
     if (editando) {
       const { error } = await supabase.from('vendedores').update(datos).eq('id', editando.id)
-      if (error) { alert('Error: ' + error.message); return }
+      if (error) { alert(msgError(error)); return }
     } else {
       const { error } = await supabase.from('vendedores').insert([datos])
-      if (error) { alert('Error: ' + error.message); return }
+      if (error) { alert(msgError(error)); return }
     }
 
     cerrarForm()
@@ -149,6 +174,16 @@ export default function Vendedores() {
         />
       )}
 
+      {/* Modal: listas de precio autorizadas para el CRM */}
+      {vendedorPrecios && (
+        <div onClick={() => { setVendedorPrecios(null); cargar() }} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', zIndex: 1001, overflowY: 'auto', padding: 16 }}>
+          <div onClick={e => e.stopPropagation()} className="crm" style={{ background: '#fff', borderRadius: 12, padding: 16, width: 760, maxWidth: '100%', minHeight: 0 }}>
+            <CRMPlantillaPrecios vendedores={vendedores.filter(x => x.activo !== false)} vendedorInicial={vendedorPrecios.id} />
+            <button className="full" onClick={() => { setVendedorPrecios(null); cargar() }}>Cerrar</button>
+          </div>
+        </div>
+      )}
+
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
         <div>
           <div style={{ fontSize: 20, fontWeight: 700 }}>🧑‍💼 Vendedores</div>
@@ -196,6 +231,27 @@ export default function Vendedores() {
               />
             </div>
           </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr 1fr', gap: 12, marginBottom: 16 }}>
+            <div>
+              <label style={lbl}>TIPO DE VENDEDOR</label>
+              <select value={nuevo.tipo} onChange={e => setNuevo({...nuevo, tipo: e.target.value})} style={inp}>
+                <option value="vinculado">Vinculado (empleado con contrato)</option>
+                <option value="freelance">Freelance (solo comisión)</option>
+              </select>
+            </div>
+            <div>
+              <label style={lbl}>🔑 CORREO DE ACCESO AL CRM (opcional)</label>
+              <input type="email" value={nuevo.usuario_email} onChange={e => setNuevo({...nuevo, usuario_email: e.target.value})} placeholder="correo con el que entra al sistema" style={inp} />
+            </div>
+            <div>
+              <label style={lbl}>META MENSUAL ($)</label>
+              <input type="number" value={nuevo.meta_mensual} onChange={e => setNuevo({...nuevo, meta_mensual: e.target.value})} placeholder="0" style={inp} />
+            </div>
+          </div>
+          <div style={{ fontSize: 11, color: '#9A8E85', marginBottom: 16, marginTop: -6 }}>
+            Escribe su correo y, abajo, una contraseña para crear su acceso aquí mismo. Si es freelance, él mismo podrá ajustar su meta desde el CRM. Los precios que puede usar en cada producto se asignan con el botón 💲 Precios de la tabla.
+          </div>
+          {nuevo.usuario_email.trim() && <CrearAccesoUsuario email={nuevo.usuario_email} />}
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
             <button onClick={cerrarForm} style={{ padding: '8px 16px', border: '1px solid #DDD8CF', borderRadius: 7, background: 'none', cursor: 'pointer', fontSize: 13 }}>Cancelar</button>
             <button onClick={guardar} style={{ padding: '8px 16px', background: '#B22222', color: '#fff', border: 'none', borderRadius: 7, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>
@@ -215,10 +271,10 @@ export default function Vendedores() {
       ) : (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, overflow: 'hidden' }}>
           <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-            <table style={{ width: '100%', minWidth: 780, borderCollapse: 'collapse' }}>
+            <table style={{ width: '100%', minWidth: 1180, borderCollapse: 'collapse' }}>
               <thead>
                 <tr style={{ background: '#F4F1ED' }}>
-                  {['Nombre','Teléfono','Tipo comisión','Comisión','Estado','Acciones'].map(h => (
+                  {['Nombre','Tipo','Teléfono','Tipo comisión','Comisión','Meta mensual','Precios CRM','Acceso CRM','Estado','Acciones'].map(h => (
                     <th key={h} style={{ padding: '9px 16px', fontSize: 10, color: '#9A8E85', textAlign: 'left', borderBottom: '1px solid #DDD8CF', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
                   ))}
                 </tr>
@@ -227,6 +283,11 @@ export default function Vendedores() {
                 {vendedores.map(v => (
                   <tr key={v.id} style={{ borderBottom: '1px solid #DDD8CF' }}>
                     <td style={{ padding: '11px 16px', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>{v.nombre}</td>
+                    <td style={{ padding: '11px 16px', whiteSpace: 'nowrap' }}>
+                      <span style={{ background: v.tipo === 'freelance' ? '#FEF3DC' : '#F1ECE4', color: v.tipo === 'freelance' ? '#C07D00' : '#5A4F47', padding: '2px 8px', borderRadius: 20, fontSize: 11, fontWeight: 500 }}>
+                        {v.tipo === 'freelance' ? 'Freelance' : 'Vinculado'}
+                      </span>
+                    </td>
                     <td style={{ padding: '11px 16px', fontSize: 13, whiteSpace: 'nowrap' }}>{v.telefono || '—'}</td>
                     <td style={{ padding: '11px 16px', whiteSpace: 'nowrap' }}>
                       <span style={{ background: v.comision_tipo === 'porcentaje' ? '#E8F0FB' : '#E8F7EF', color: v.comision_tipo === 'porcentaje' ? '#1A5FA8' : '#1A9156', padding: '2px 8px', borderRadius: 20, fontSize: 11, fontWeight: 500 }}>
@@ -239,6 +300,15 @@ export default function Vendedores() {
                         : `$${v.comision_valor_fijo?.toLocaleString()}`
                       }
                     </td>
+                    <td style={{ padding: '11px 16px', fontSize: 13, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                      {v.meta_mensual ? `$${Number(v.meta_mensual).toLocaleString('es-CO')}` : '—'}
+                    </td>
+                    <td style={{ padding: '11px 16px', fontSize: 12, whiteSpace: 'nowrap' }}>
+                      {nPrecios[String(v.id)] ? `${nPrecios[String(v.id)]} reglas por producto` : <span style={{ color: '#9A8E85' }}>Por defecto (Precio 1)</span>}
+                    </td>
+                    <td style={{ padding: '11px 16px', fontSize: 12, whiteSpace: 'nowrap', color: v.usuario_email ? '#1A9156' : '#9A8E85' }}>
+                      {v.usuario_email ? `🔑 ${v.usuario_email}` : 'Sin acceso'}
+                    </td>
                     <td style={{ padding: '11px 16px', whiteSpace: 'nowrap' }}>
                       <button onClick={() => toggleActivo(v)} style={{ background: v.activo ? '#E8F7EF' : '#FCEAEA', color: v.activo ? '#1A9156' : '#B22222', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
                         {v.activo ? '✓ Activo' : '✗ Inactivo'}
@@ -246,6 +316,9 @@ export default function Vendedores() {
                     </td>
                     <td style={{ padding: '8px 16px' }}>
                       <div style={{ display: 'flex', gap: 6 }}>
+                        <button onClick={() => setVendedorPrecios(v)} style={{ background: '#F6EFE0', color: '#8A5A00', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500, whiteSpace: 'nowrap' }}>
+                          💲 Precios
+                        </button>
                         <button onClick={() => solicitarEdicion(v)} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
                           ✏️ Editar
                         </button>

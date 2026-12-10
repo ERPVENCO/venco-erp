@@ -5,6 +5,8 @@ import {
 } from 'recharts'
 import { supabase } from '../supabase'
 import ReporteFinanzasNuevo, { VISTAS_FINANZAS } from './ReporteFinanzas'
+import ReporteFinanzas2, { VISTAS_FINANZAS2 } from './ReporteFinanzas2'
+import ReporteFinanzas3, { VISTAS_FINANZAS3 } from './ReporteFinanzas3'
 
 const MapaVentas = lazy(() => import('./MapaVentas'))
 
@@ -25,7 +27,7 @@ const MODULOS = [
   secciones: [
     { id: 'flujo', nombre: 'Flujo de caja', desc: 'Ingresos, egresos y saldo mes a mes.' },
     { id: 'ingresos', nombre: 'Ingresos', desc: 'Facturado vs recibido, por cliente, producto y cuenta.' },
-    { id: 'categorias', nombre: 'Gastos por categoría', desc: 'En qué se va el dinero.' },
+    { id: 'gastos', nombre: 'Egresos y gastos', desc: 'En qué se va el dinero: categorías, quién recibe y forma de pago.' },
     { id: 'cartera', nombre: 'Cartera', desc: 'Por cobrar, vencido y por pagar.' },
     { id: 'pagar', nombre: 'Cuentas por pagar', desc: 'Proveedores, compromisos de pago y vencimientos.' },
     { id: 'dashboard', nombre: 'Dashboard final', desc: 'Resumen de todo el módulo.' },
@@ -2063,7 +2065,8 @@ export default function ReportesHome({ onSalir }) {
   const enReporte = !!(mod && nav.vista)
   const esPBI = enReporte && mod.id === 'finanzas' && nav.vista === 'dashboard'
   const esGen = enReporte && mod.id !== 'finanzas'
-  const esNuevo = enReporte && mod.id === 'finanzas' && VISTAS_FINANZAS.includes(nav.vista)
+  // vistas nuevas de Finanzas: parte 1 (ReporteFinanzas), parte 2 (ReporteFinanzas2) y parte 3 (ReporteFinanzas3)
+  const esNuevo = enReporte && mod.id === 'finanzas' && [...VISTAS_FINANZAS, ...VISTAS_FINANZAS2, ...VISTAS_FINANZAS3].includes(nav.vista)
   const A = enReporte ? anio : hoy.getFullYear()
   const M = enReporte ? mes : null
   const fin = useMemo(() => calcFin(datos, A, M, esPBI ? cat : null), [datos, A, M, cat, esPBI])
@@ -2084,8 +2087,8 @@ export default function ReportesHome({ onSalir }) {
     <div style={{ width: '100%', minHeight: '100vh', background: C.crema, color: C.texto, fontFamily: "'Segoe UI', Arial, sans-serif", padding: 14, boxSizing: 'border-box' }}>
       {/* libera el ancho: quita el límite de ancho de la plantilla de Vite mientras Reportes está abierto */}
       <style>{'html,body{width:100%;margin:0}body{display:block!important;place-items:initial!important}#root{max-width:none!important;width:100%!important;margin:0!important;padding:0!important;text-align:left!important}'}</style>
-      {/* barra superior: Volver + título */}
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 12 }}>
+      {/* barra superior: Volver + título (no sale al imprimir) */}
+      <div className="no-print" style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 12 }}>
         <Logo alto={54} />
         <button onClick={volver} style={{ background: C.marca, color: '#fff', border: 'none', borderRadius: 10, padding: '12px 18px', fontWeight: 800, cursor: 'pointer', boxShadow: sombra, whiteSpace: 'nowrap' }}>← {textoVolver}</button>
         <Banda titulo={titulo} />
@@ -2144,7 +2147,11 @@ export default function ReportesHome({ onSalir }) {
       {/* reporte a pantalla completa */}
       {enReporte && (mod.id === 'finanzas'
         ? (esNuevo
-            ? <ReporteFinanzasNuevo vista={nav.vista} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />
+            ? (VISTAS_FINANZAS3.includes(nav.vista)
+                ? <ReporteFinanzas3 vista={nav.vista} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />
+                : VISTAS_FINANZAS2.includes(nav.vista)
+                  ? <ReporteFinanzas2 vista={nav.vista} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />
+                  : <ReporteFinanzasNuevo vista={nav.vista} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />)
             : esPBI
               ? <DashboardPBI k={fin} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />
               : <ReporteFinanzas vista={nav.vista} k={fin} />)
