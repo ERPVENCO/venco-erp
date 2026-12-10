@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from './supabase'
+import { aDate } from './fechas'
 
 const EMPRESA = {
   nombre: 'AHUMADOS M&Y',
@@ -273,7 +274,7 @@ export default function DocumentoVenta({ venta, onCerrar }) {
     texto += `${EMPRESA.correo}\n`
     texto += `${'─'.repeat(40)}\n`
     texto += `${venta.tipo === 'remision' ? 'REMISIÓN' : 'FACTURA'}: ${venta.folio}\n`
-    texto += `Fecha: ${new Date(venta.creado_en).toLocaleDateString('es-CO', { timeZone: 'America/Bogota' })}\n`
+    texto += `Fecha: ${aDate(venta.creado_en).toLocaleDateString('es-CO', { timeZone: 'America/Bogota' })}\n`
     texto += `Cliente: ${venta.cliente_nombre}\n`
     if (clienteInfo?.telefono) texto += `Teléfono: ${clienteInfo.telefono}\n`
     if (clienteInfo?.direccion) texto += `Dirección: ${clienteInfo.direccion}\n`
@@ -302,7 +303,8 @@ export default function DocumentoVenta({ venta, onCerrar }) {
   if (!venta) return null
 
   const cuentas = { '1': 'Bancolombia Yohe', '2': 'Bancolombia Manu', '3': 'Nequi Yohe' }
-  const fechaUTC = new Date(venta.creado_en + 'Z')
+  // aDate lee la fecha como UTC solo si llega sin zona; si ya trae "Z" no la duplica
+  const fechaUTC = aDate(venta.creado_en)
   const totalUnidades = items.reduce((acc, it) => acc + (Number(it.cantidad) || 0), 0)
 
   const estiloOpcion = {
