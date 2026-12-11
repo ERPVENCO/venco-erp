@@ -255,7 +255,7 @@ function MapaInterno({ vendedor = null, gerencia = false }) {
       if (cancelar || !mapEl.current) return
       if (mapa.current.map && mapa.current.map.getContainer() !== mapEl.current) { mapa.current.map.remove(); mapa.current = { map: null, capa: null } }
       if (!mapa.current.map) {
-        const map = L.map(mapEl.current, { scrollWheelZoom: false })
+        const map = L.map(mapEl.current, { scrollWheelZoom: false, dragging: !L.Browser.mobile, tap: false })
         const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map)
         // si en 8 segundos no llegó ningún mapa base, usa el dibujo simple
         let llego = false

@@ -28,6 +28,8 @@ const MODULOS = [
     { id: 'flujo', nombre: 'Flujo de caja', desc: 'Ingresos, egresos y saldo mes a mes.' },
     { id: 'ingresos', nombre: 'Ingresos', desc: 'Facturado vs recibido, por cliente, producto y cuenta.' },
     { id: 'gastos', nombre: 'Egresos y gastos', desc: 'En qué se va el dinero: categorías, quién recibe y forma de pago.' },
+    { id: 'resultados', nombre: 'Estado de resultados', desc: 'De las ventas a la utilidad neta: costos, gastos y márgenes.' },
+    { id: 'costos', nombre: 'Costos y rentabilidad', desc: 'Cuánto cuesta y cuánto deja cada producto.' },
     { id: 'cartera', nombre: 'Cartera', desc: 'Por cobrar, vencido y por pagar.' },
     { id: 'pagar', nombre: 'Cuentas por pagar', desc: 'Proveedores, compromisos de pago y vencimientos.' },
     { id: 'dashboard', nombre: 'Dashboard final', desc: 'Resumen de todo el módulo.' },

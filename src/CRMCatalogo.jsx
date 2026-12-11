@@ -116,7 +116,6 @@ export default function CRMCatalogo({ productos, permitidas, permDe, lineas, onL
           <select value={lista} onChange={e => onLista(Number(e.target.value))} aria-label="Lista de precios">
             {permitidas.map(n => <option key={n} value={n}>{nombreLista(n)}</option>)}
           </select>
-          <div className="mut">Gerencia te autoriza las listas producto por producto. Si un producto no tiene la lista elegida, se usa la que sí tienes autorizada y se indica en la tarjeta.</div>
         </div>
       )}
 

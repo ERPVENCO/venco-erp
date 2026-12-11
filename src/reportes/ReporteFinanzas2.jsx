@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  BarChart, Bar, ComposedChart, Line, Treemap, Cell,
-  XAxis, YAxis, Legend, LabelList, ReferenceLine,
+  BarChart, Bar, ComposedChart, Line, Treemap, Cell, ScatterChart, Scatter, ZAxis, PieChart, Pie,
+  XAxis, YAxis, Tooltip, Legend, LabelList, ReferenceLine,
 } from 'recharts'
 import { supabase } from '../supabase'
 import {
@@ -13,8 +13,8 @@ import {
 
 /* =====================================================================
    PARTE 2 DE FINANZAS
-   Aquí van: Egresos y gastos (id 'gastos'). Después se suman
-   Estado de resultados ('resultados') y Costos por producto ('costos').
+   Aquí van: Egresos y gastos ('gastos'), Estado de resultados ('resultados')
+   y Costos y rentabilidad por producto ('costos').
    Para agregar una vista: escribe su componente, súmala al router del final
    y a VISTAS_FINANZAS2, y agrégala a `secciones` de Finanzas en ReportesHome.
    ===================================================================== */
@@ -505,10 +505,593 @@ function Gastos({ anio, setAnio, mes, setMes }) {
   )
 }
 
+/* =====================================================================
+   ESTADO DE RESULTADOS y COSTOS Y RENTABILIDAD POR PRODUCTO
+   Los dos comparten los mismos datos (ventas, producciones, compras y egresos).
+   ===================================================================== */
+
+// Cómo se clasifica cada categoría de gasto dentro del estado de resultados.
+// Para mover una categoría de grupo (o clasificar una nueva) se cambia aquí; las que no estén en la lista
+// van a "Gastos de administración y operación".
+const GRUPOS_RES = {
+  costo: 'Otros costos de producción',
+  venta: 'Gastos de ventas y distribución',
+  admin: 'Gastos de administración y operación',
+  nomina: 'Nómina',
+  noop: 'Préstamos y otros no operacionales',
+}
+const CLASIFICACION = {
+  'NÓMINA': 'nomina',
+  'MANTENIMIENTO': 'admin',
+  'PRESTAMO': 'noop',
+  'COLOR CARAMELO PARDO': 'costo', 'BOLSAS D Y C': 'costo', 'DELANTALES PROD': 'costo', 'INSUMOS': 'costo',
+  'INCENTIVO VENTA': 'venta', 'GASOLINA': 'venta', 'DOMICILIO': 'venta',
+}
+const claseDe = (cat) => CLASIFICACION[String(cat || '').trim().toUpperCase()] || null
+const MARGEN_BUENO = 30, MARGEN_JUSTO = 15 // % de margen para pintar verde / amarillo / rojo
+const colorMargen = (m) => (m == null ? '#A5A5A5' : m >= MARGEN_BUENO ? C.verde : m >= MARGEN_JUSTO ? '#E6A800' : C.rojo)
+
+/* ---------- datos ---------- */
+let CACHE_RES = null
+let EN_CURSO_RES = null
+function cargarResultados() {
+  if (CACHE_RES && Date.now() - CACHE_RES.t < VIG) return Promise.resolve(CACHE_RES.d)
+  if (!EN_CURSO_RES) {
+    EN_CURSO_RES = (async () => {
+      const q = (t, c) => supabase.from(t).select(c).range(0, 9999)
+      const [ve, vi, pr, pi, lo, ci, pd, ig, eg] = await Promise.all([
+        q('ventas', 'id,folio,creado_en,total,descuento,estado,cliente_nombre'),
+        q('venta_items', 'venta_id,producto_id,nombre_producto,cantidad,subtotal'),
+        q('producciones', 'id,folio,fecha_produccion'),
+        q('produccion_items', 'id,produccion_id,producto_id,nombre_producto,cantidad_producida,costo_mezcla_asignado'),
+        q('produccion_lotes_mp', 'produccion_item_id,insumo_id,nombre_insumo,codigo_lote,cantidad_usada'),
+        q('compra_items', 'codigo_lote,costo_unitario'),
+        q('productos', 'id,nombre,costo_promedio,ultimo_costo'),
+        q('ingresos', 'id,fecha,monto,venta_id,concepto'),
+        cargarGastos(),
+      ])
+      const error = [ve, vi, pr, pi, lo, ci, pd, ig].map((x) => x.error?.message).find(Boolean) || eg.error || null
+
+      // costo de cada lote de materia prima = promedio de lo que costó en las compras; si no aparece, el costo del insumo
+      const costoLote = {}
+      ;(ci.data || []).forEach((x) => { if (!x.codigo_lote) return; const o = costoLote[x.codigo_lote] || (costoLote[x.codigo_lote] = { s: 0, n: 0 }); o.s += Number(x.costo_unitario) || 0; o.n += 1 })
+      const cLote = (c) => (costoLote[c] ? costoLote[c].s / costoLote[c].n : 0)
+      const prodById = {}
+      ;(pd.data || []).forEach((p) => { prodById[p.id] = p })
+      const cInsumo = (id) => { const p = prodById[id]; return p ? (Number(p.costo_promedio) > 0 ? Number(p.costo_promedio) : Number(p.ultimo_costo) || 0) : 0 }
+      const fechaProd = {}
+      ;(pr.data || []).forEach((p) => { fechaProd[p.id] = String(p.fecha_produccion || '').slice(0, 10) })
+
+      // materia prima gastada en cada producto fabricado
+      const mpItem = {}
+      ;(lo.data || []).forEach((l) => {
+        const cant = Number(l.cantidad_usada) || 0, c = cant * (cLote(l.codigo_lote) || cInsumo(l.insumo_id))
+        const o = mpItem[l.produccion_item_id] || (mpItem[l.produccion_item_id] = { costo: 0, ins: {} })
+        o.costo += c
+        const n = l.nombre_insumo || 'Insumo'
+        const a = o.ins[n] || (o.ins[n] = { cant: 0, costo: 0 })
+        a.cant += cant; a.costo += c
+      })
+      // costo por unidad de cada producto terminado = (materia prima + mezcla) / unidades producidas, con todo lo producido
+      const prodStats = {}
+      const itemsProd = (pi.data || []).map((x) => {
+        const mp = mpItem[x.id]?.costo || 0, mz = Number(x.costo_mezcla_asignado) || 0, cant = Number(x.cantidad_producida) || 0
+        const o = prodStats[x.producto_id] || (prodStats[x.producto_id] = { id: x.producto_id, nombre: x.nombre_producto || 'Sin nombre', producido: 0, mp: 0, mezcla: 0, ins: {} })
+        o.producido += cant; o.mp += mp; o.mezcla += mz
+        Object.entries(mpItem[x.id]?.ins || {}).forEach(([n, v]) => { const a = o.ins[n] || (o.ins[n] = { cant: 0, costo: 0 }); a.cant += v.cant; a.costo += v.costo })
+        return { id: x.id, fecha: fechaProd[x.produccion_id] || '', producto: o.nombre, cant, mp, mezcla: mz, ins: mpItem[x.id]?.ins || {} }
+      })
+      Object.values(prodStats).forEach((o) => { o.unitMP = o.producido > 0 ? o.mp / o.producido : 0; o.unitMezcla = o.producido > 0 ? o.mezcla / o.producido : 0; o.unit = o.unitMP + o.unitMezcla })
+
+      // ventas con su costo (las ANT- son cartera de antes del sistema: no tienen productos y no cuentan como venta del período)
+      const itemsPorVenta = {}
+      ;(vi.data || []).forEach((x) => { (itemsPorVenta[x.venta_id] = itemsPorVenta[x.venta_id] || []).push(x) })
+      const validas = (ve.data || []).filter((v) => String(v.estado || '').toLowerCase() !== 'anulado')
+      const esAnt = (v) => String(v.folio || '').startsWith('ANT-')
+      const ventas = validas.filter((v) => !esAnt(v)).map((v) => {
+        const items = (itemsPorVenta[v.id] || []).map((x) => {
+          const cant = Number(x.cantidad) || 0, valor = Number(x.subtotal) || 0, ps = prodStats[x.producto_id]
+          const ok = !!(ps && ps.unit > 0)
+          return { pid: x.producto_id, nombre: x.nombre_producto || 'Sin nombre', cant, valor, costoU: ok ? ps.unit : null, costo: ok ? cant * ps.unit : 0 }
+        })
+        return { id: v.id, folio: v.folio || '', fecha: diaBogota(v.creado_en), cliente: v.cliente_nombre || 'Sin cliente', total: Number(v.total) || 0, descuento: Number(v.descuento) || 0, items, costo: sum(items, 'costo'), sinCosto: sum(items.filter((i) => i.costoU == null), 'valor') }
+      })
+      const gastos = eg.filas.filter((r) => r.tipo === 'gasto').map((r) => ({ ...r, grupo: claseDe(r.categoria) || 'admin' }))
+      const d = {
+        error, ventas, prodStats, itemsProd, gastos,
+        anterior: { n: validas.filter(esAnt).length, total: sum(validas.filter(esAnt), 'total') },
+        sinClasificar: [...new Set(gastos.filter((r) => !claseDe(r.categoria)).map((r) => r.categoria))],
+        otrosIng: (ig.data || []).filter((r) => !r.venta_id).map((r) => ({ id: r.id, fecha: String(r.fecha || '').slice(0, 10), monto: Number(r.monto) || 0, concepto: r.concepto || '' })),
+      }
+      if (!error) CACHE_RES = { t: Date.now(), d }
+      return d
+    })().finally(() => { EN_CURSO_RES = null })
+  }
+  return EN_CURSO_RES
+}
+function useDatosRes() {
+  const vacio = { ventas: [], prodStats: {}, itemsProd: [], gastos: [], otrosIng: [], anterior: { n: 0, total: 0 }, sinClasificar: [], error: null }
+  const [d, setD] = useState(() => (CACHE_RES ? { ...CACHE_RES.d, cargando: false } : { ...vacio, cargando: true }))
+  useEffect(() => {
+    let vivo = true
+    cargarResultados().then((x) => { if (vivo) setD({ ...x, cargando: false }) })
+    return () => { vivo = false }
+  }, [])
+  return d
+}
+
+/* ---------- cálculos ---------- */
+function resumenPeriodo(d, y, m) {
+  const vs = d.ventas.filter((v) => enPer(v.fecha, y, m))
+  const gs = d.gastos.filter((r) => enPer(r.fecha, y, m))
+  const por = (g) => sum(gs.filter((r) => r.grupo === g), 'monto')
+  const ventas = sum(vs, 'total'), costoProd = sum(vs, 'costo'), otrosCostos = por('costo')
+  const costoVentas = costoProd + otrosCostos, bruta = ventas - costoVentas
+  const gv = por('venta'), ga = por('admin'), gn = por('nomina')
+  const operacional = bruta - gv - ga - gn
+  const otros = d.otrosIng.filter((r) => enPer(r.fecha, y, m))
+  const otrosIng = sum(otros, 'monto'), noop = por('noop')
+  return { vs, gs, otros, ventas, costoProd, otrosCostos, costoVentas, bruta, gv, ga, gn, operacional, otrosIng, noop, neto: operacional + otrosIng - noop, sinCosto: sum(vs, 'sinCosto') }
+}
+
+// líneas del estado de resultados (mejorSi: si subir es bueno o malo, para pintar la variación)
+const lineasDe = (r) => [
+  { k: 'ventas', n: 'Ventas netas', v: r.ventas, tipo: 'total', mejorSi: 'alto' },
+  { k: 'costoProd', n: '(−) Costo de los productos vendidos', v: -r.costoProd, mejorSi: 'bajo' },
+  { k: 'otrosCostos', n: '(−) Otros costos de producción (insumos y empaque)', v: -r.otrosCostos, mejorSi: 'bajo' },
+  { k: 'bruta', n: '= Utilidad bruta', v: r.bruta, tipo: 'total', mejorSi: 'alto' },
+  { k: 'gv', n: '(−) Gastos de ventas y distribución', v: -r.gv, mejorSi: 'bajo' },
+  { k: 'ga', n: '(−) Gastos de administración y operación', v: -r.ga, mejorSi: 'bajo' },
+  { k: 'gn', n: '(−) Nómina', v: -r.gn, mejorSi: 'bajo' },
+  { k: 'operacional', n: '= Resultado operacional', v: r.operacional, tipo: 'total', mejorSi: 'alto' },
+  { k: 'otrosIng', n: '(+) Otros ingresos', v: r.otrosIng, mejorSi: 'alto' },
+  { k: 'noop', n: '(−) Préstamos y otros no operacionales', v: -r.noop, mejorSi: 'bajo' },
+  { k: 'neto', n: '= Utilidad neta', v: r.neto, tipo: 'total', mejorSi: 'alto' },
+]
+
+function calcResultados(d, anio, mes) {
+  const act = resumenPeriodo(d, anio, mes)
+  const [ry, rm] = mes === null ? [anio - 1, null] : mes > 0 ? [anio, mes - 1] : [anio - 1, 11]
+  const ref = resumenPeriodo(d, ry, rm)
+  const refEtq = mes === null ? String(anio - 1) : MESES[rm] + (mes === 0 ? ' ' + ry : '')
+  const mensual = MESES.map((m, i) => { const r = resumenPeriodo(d, anio, i); return { mes: m, Ventas: r.ventas, Bruta: r.bruta, Operacional: r.operacional, Neta: r.neto, r } })
+  // cascada: de las ventas a la utilidad neta
+  const pasos = []
+  let run = 0
+  const total = (nombre, v, k) => { pasos.push({ nombre, rango: [Math.min(0, v), Math.max(0, v)], txt: compacto(v), tipo: 'total', v, k }); run = v }
+  const delta = (nombre, v, k) => { const nuevo = run + v; pasos.push({ nombre, rango: [Math.min(run, nuevo), Math.max(run, nuevo)], txt: (v >= 0 ? '+' : '−') + compacto(Math.abs(v)), tipo: v >= 0 ? 'suma' : 'resta', v, k }); run = nuevo }
+  total('Ventas netas', act.ventas, 'ventas')
+  delta('Costo de ventas', -act.costoVentas, 'costoVentas')
+  total('Utilidad bruta', act.bruta, 'bruta')
+  delta('Gastos de ventas', -act.gv, 'gv'); delta('Gastos de admón.', -act.ga, 'ga'); delta('Nómina', -act.gn, 'gn')
+  total('Resultado operacional', act.operacional, 'operacional')
+  delta('Otros (neto)', act.otrosIng - act.noop, 'otrosIng')
+  total('Utilidad neta', act.neto, 'neto')
+  return { act, ref, refEtq, mensual, pasos, lineas: lineasDe(act), lineasRef: lineasDe(ref) }
+}
+
+// ventas -> una fila por producto (con su costo y margen)
+function porProducto(vs, prodStats) {
+  const g = {}
+  vs.forEach((v) => v.items.forEach((i) => {
+    const o = g[i.pid] || (g[i.pid] = { pid: i.pid, nombre: i.nombre, cant: 0, valor: 0, costo: 0, valorSinCosto: 0 })
+    o.cant += i.cant; o.valor += i.valor; o.costo += i.costo
+    if (i.costoU == null) o.valorSinCosto += i.valor
+  }))
+  return Object.values(g).map((o) => {
+    const ps = prodStats[o.pid]
+    const conCosto = o.valorSinCosto === 0 && !!(ps && ps.unit > 0)
+    const utilidad = conCosto ? o.valor - o.costo : null
+    return { ...o, conCosto, utilidad, margen: conCosto && o.valor > 0 ? (utilidad / o.valor) * 100 : null, precio: o.cant > 0 ? o.valor / o.cant : 0, unit: ps?.unit || 0, unitMP: ps?.unitMP || 0, unitMezcla: ps?.unitMezcla || 0 }
+  }).sort((a, b) => b.valor - a.valor)
+}
+
+const topPor = (rows, keyFn, valFn, n = 6) => {
+  const g = {}
+  rows.forEach((r) => { const k = keyFn(r); g[k] = (g[k] || 0) + valFn(r) })
+  return Object.entries(g).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value).slice(0, n)
+}
+
+/* ---------- SECCIÓN: Estado de resultados ---------- */
+const AYUDA_BRUTA = 'Utilidad bruta = ventas netas − costo de ventas. Es lo que queda de cada venta después de pagar lo que costó fabricar el producto. El costo de ventas es el costo por unidad de cada producto (materia prima de los lotes + mezcla) por las unidades vendidas, más los otros insumos y empaque que pagaste como gasto.'
+const AYUDA_OPER = 'Resultado operacional = utilidad bruta − gastos de ventas, de administración y nómina. Es lo que gana el negocio con su operación normal, antes de préstamos y otros ingresos.'
+const AYUDA_NETA = 'Utilidad neta = resultado operacional + otros ingresos − préstamos y otros no operacionales. Es el resultado final del período. OJO: es utilidad causada (cuenta las ventas cuando se facturan, cobradas o no), no es dinero en caja; para eso está Flujo de caja.'
+
+function Resultados({ anio, setAnio, mes, setMes }) {
+  const d = useDatosRes()
+  const [dr, setDr] = useState(null)
+  const k = useMemo(() => calcResultados(d, anio, mes), [d, anio, mes])
+  if (d.cargando) return <div style={{ ...caja, fontWeight: 700 }}>Cargando datos…</div>
+  if (d.error) return <div style={{ ...caja, padding: 20 }}>No se pudo leer los datos del estado de resultados: {d.error}</div>
+
+  const a = k.act
+  const periodoTxt = mes !== null ? `${MESES[mes]} ${anio}` : String(anio)
+  const pv = (v) => (a.ventas > 0 ? (v / a.ventas) * 100 : null)
+  const pTxt = (v) => (a.ventas > 0 ? `${pct1((v / a.ventas) * 100)} %` : '—')
+  const abrir = (o) => setDr({ izq: [], ...o })
+  const delta = (v, p) => { const x = variacion(Math.abs(v), Math.abs(p)); return x == null ? null : x }
+
+  const verVentas = () => abrir({
+    titulo: 'Ventas netas', subtitulo: periodoTxt,
+    kpis: [['Ventas netas', $(a.ventas)], ['Facturas', String(a.vs.length)], ['Ticket promedio', a.vs.length ? $(a.ventas / a.vs.length) : '—']],
+    desglose: { titulo: 'Por cliente', items: topPor(a.vs, (v) => v.cliente, (v) => v.total) },
+    cols: ['Fecha', 'Folio', 'Cliente', 'Venta', 'Costo', 'Utilidad'], izq: [1, 2],
+    filas: [...[...a.vs].sort(porFechaDesc).slice(0, 300).map((v) => [fechaBonita(v.fecha), v.folio, v.cliente, $(v.total), v.sinCosto > 0 ? 'Sin costo' : $(v.costo), v.sinCosto > 0 ? '—' : $(v.total - v.costo)]), ['Total', '', '', $(a.ventas), $(a.costoProd), '']],
+  })
+  const verCostoProd = () => {
+    const ps = porProducto(a.vs, d.prodStats)
+    abrir({
+      titulo: 'Costo de los productos vendidos', subtitulo: `${periodoTxt} · costo por unidad × unidades vendidas`,
+      kpis: [['Costo de productos', $(a.costoProd)], ['Ventas de esos productos', $(sum(ps.filter((p) => p.conCosto), 'valor'))], ['Sin costo conocido', $(a.sinCosto)]],
+      desglose: { titulo: 'Por producto', items: ps.filter((p) => p.conCosto).map((p) => ({ name: p.nombre, value: p.costo })).slice(0, 6) },
+      cols: ['Producto', 'Unidades', 'Costo por unidad', 'Costo total', 'Venta'], izq: [0],
+      filas: [...ps.map((p) => [p.nombre, String(Math.round(p.cant)), p.conCosto ? $(p.unit) : 'Sin costo', p.conCosto ? $(p.costo) : '—', $(p.valor)]), ['Total', '', '', $(a.costoProd), $(sum(ps, 'valor'))]],
+    })
+  }
+  const verGastos = (grupo, titulo) => {
+    const rows = a.gs.filter((r) => r.grupo === grupo)
+    abrir({
+      titulo, subtitulo: `${periodoTxt} · egresos registrados como gasto`,
+      kpis: [['Total', $(sum(rows, 'monto'))], ['Movimientos', String(rows.length)], ['De las ventas', pTxt(sum(rows, 'monto'))]],
+      desglose: { titulo: 'Por categoría', items: agrupa(rows, 'categoria').slice(0, 6) },
+      cols: ['Fecha', 'Categoría', 'Quién recibe', 'Concepto', 'Monto'], izq: [1, 2, 3],
+      filas: [...[...rows].sort(porFechaDesc).map((r) => [fechaBonita(r.fecha), r.categoria, r.quien, r.concepto || '—', $(r.monto)]), ['Total', '', '', '', $(sum(rows, 'monto'))]],
+    })
+  }
+  const verOtros = () => abrir({
+    titulo: 'Otros ingresos', subtitulo: `${periodoTxt} · ingresos que no vienen de una venta`,
+    kpis: [['Total', $(a.otrosIng)], ['Movimientos', String(a.otros.length)]],
+    cols: ['Fecha', 'Concepto', 'Monto'], izq: [1],
+    filas: [...a.otros.map((r) => [fechaBonita(r.fecha), r.concepto || '—', $(r.monto)]), ['Total', '', $(a.otrosIng)]],
+  })
+  const verCalculo = (clave) => {
+    const i = k.lineas.findIndex((l) => l.k === clave)
+    abrir({
+      titulo: k.lineas[i].n.replace('= ', ''), subtitulo: `${periodoTxt} · así se calcula`,
+      kpis: [['Valor', $(k.lineas[i].v)], ['Margen sobre ventas', pTxt(k.lineas[i].v)]],
+      cols: ['Concepto', 'Valor', '% de ventas'], izq: [0],
+      filas: k.lineas.slice(0, i + 1).map((l) => [l.n, $(l.v), pTxt(l.v)]),
+    })
+  }
+  const verMes = (i) => {
+    const m = k.mensual[i], ls = lineasDe(m.r)
+    abrir({
+      titulo: `Estado de resultados · ${MESES[i]} ${anio}`, subtitulo: 'Todo el mes en una tabla',
+      kpis: [['Ventas', $(m.r.ventas)], ['Utilidad bruta', $(m.r.bruta)], ['Utilidad neta', $(m.r.neto)]],
+      cols: ['Concepto', 'Valor', '% de ventas'], izq: [0],
+      filas: ls.map((l) => [l.n, $(l.v), m.r.ventas > 0 ? `${pct1((l.v / m.r.ventas) * 100)} %` : '—']),
+      filtrar: { texto: `Ver solo ${MESES[i]} en todo el reporte`, fn: () => setMes(i) },
+    })
+  }
+  const abrirLinea = (c) => {
+    if (c === 'ventas') verVentas()
+    else if (c === 'costoProd') verCostoProd()
+    else if (c === 'costoVentas') verCalculo('otrosCostos')
+    else if (c === 'otrosCostos') verGastos('costo', GRUPOS_RES.costo)
+    else if (c === 'gv') verGastos('venta', GRUPOS_RES.venta)
+    else if (c === 'ga') verGastos('admin', GRUPOS_RES.admin)
+    else if (c === 'gn') verGastos('nomina', GRUPOS_RES.nomina)
+    else if (c === 'noop') verGastos('noop', GRUPOS_RES.noop)
+    else if (c === 'otrosIng') verOtros()
+    else verCalculo(c)
+  }
+
+  const kpi = (label, v, color, ayuda, serieKey) => (
+    <Kpi label={label} value={$(v)} color={color} sub={a.ventas > 0 ? `${pct1((v / a.ventas) * 100)} % de las ventas` : null} subColor={v < 0 ? C.rojo : null} ayuda={ayuda} serie={serieKey ? k.mensual.map((m) => ({ v: m[serieKey] })) : null} />
+  )
+  const dVentas = delta(a.ventas, k.ref.ventas)
+  const cien = [
+    ['Costo de los productos', a.costoProd, C.rojo], ['Otros costos de producción', a.otrosCostos, '#B85450'], ['Gastos de ventas', a.gv, C.naranja],
+    ['Administración y operación', a.ga, '#E6A800'], ['Nómina', a.gn, '#7F6000'], ['Préstamos y no operacionales', a.noop, '#A5A5A5'],
+  ].filter((x) => x[1] > 0)
+  const gastoTotal = sum(cien.map((x) => ({ v: x[1] })), 'v') - a.otrosIng
+  const escala = Math.max(a.ventas, gastoTotal, 1)
+
+  const avisos = []
+  if (d.anterior.n > 0) avisos.push(`${d.anterior.n} factura${d.anterior.n === 1 ? '' : 's'} de cartera anterior al sistema (folios ANT-, ${$(d.anterior.total)}) no cuentan como ventas del período.`)
+  if (a.sinCosto > 0) avisos.push(`${$(a.sinCosto)} de las ventas son de productos sin producción registrada: no tienen costo, así que la utilidad se ve más alta de lo real.`)
+  if (d.sinClasificar.length) avisos.push(`Categorías de gasto sin clasificar (van a administración): ${d.sinClasificar.join(', ')}. Se clasifican en CLASIFICACION, arriba en ReporteFinanzas2.jsx.`)
+  avisos.push('Toca cualquier barra, línea o mes para ver de dónde sale.')
+
+  return (
+    <>
+      <DashboardBase
+        titulo="Estado de resultados"
+        anio={anio} setAnio={setAnio} mes={mes} setMes={setMes}
+        lateral={(fila) => <ResumenLateral anio={anio} mes={mes} fila={fila} extra={[['UTILIDAD NETA', $(a.neto), a.neto >= 0 ? '#C9E4B4' : '#F4B1B1', a.ventas > 0 ? `${pct1((a.neto / a.ventas) * 100)} % de las ventas` : null]]} />}
+        exportar={{
+          archivo: `estado-resultados-${anio}${mes !== null ? '-' + MESES[mes] : ''}`,
+          hojas: [
+            { nombre: 'Estado de resultados', cols: ['Concepto', periodoTxt, '% de ventas', k.refEtq], tipos: ['texto', 'moneda', 'texto', 'moneda'], filas: k.lineas.map((l, i) => [l.n.startsWith('=') ? 'Total ' + l.n.slice(2) : l.n, l.v, pTxt(l.v), k.lineasRef[i].v]) },
+            { nombre: 'Mes a mes', cols: ['Mes', 'Ventas', 'Utilidad bruta', 'Resultado operacional', 'Utilidad neta'], filas: [...k.mensual.map((m) => [m.mes, m.Ventas, m.Bruta, m.Operacional, m.Neta]), ['Total', sum(k.mensual, 'Ventas'), sum(k.mensual, 'Bruta'), sum(k.mensual, 'Operacional'), sum(k.mensual, 'Neta')]] },
+            { nombre: 'Ventas', cols: ['Fecha', 'Folio', 'Cliente', 'Venta', 'Costo'], tipos: ['texto', 'texto', 'texto', 'moneda', 'moneda'], filas: [...[...a.vs].sort(porFechaDesc).map((v) => [fechaBonita(v.fecha), v.folio, v.cliente, v.total, v.costo]), ['Total', '', '', a.ventas, a.costoProd]] },
+            { nombre: 'Gastos clasificados', cols: ['Grupo', 'Fecha', 'Categoría', 'Quién recibe', 'Monto'], tipos: ['texto', 'texto', 'texto', 'texto', 'moneda'], filas: [...a.gs.map((r) => [GRUPOS_RES[r.grupo], fechaBonita(r.fecha), r.categoria, r.quien, r.monto]), ['Total', '', '', '', sum(a.gs, 'monto')]] },
+          ],
+        }}
+        kpis={<>
+          <Kpi label="Ventas netas" value={$(a.ventas)} color={C.azul} sub={dVentas == null ? `Sin datos de ${k.refEtq}` : `${a.ventas >= k.ref.ventas ? '▲' : '▼'} ${pct1(dVentas)}% vs ${k.refEtq}`} subColor={dVentas == null ? null : a.ventas >= k.ref.ventas ? '#0a7a3d' : C.rojo} serie={k.mensual.map((m) => ({ v: m.Ventas }))} />
+          {kpi('Utilidad bruta', a.bruta, C.verde, AYUDA_BRUTA, 'Bruta')}
+          {kpi('Resultado operacional', a.operacional, '#7F6000', AYUDA_OPER, 'Operacional')}
+          {kpi('Utilidad neta', a.neto, a.neto >= 0 ? '#2E9E5B' : C.rojo, AYUDA_NETA, 'Neta')}
+        </>}
+        nota={<div style={{ fontSize: 12, lineHeight: 1.5 }}>{avisos.join(' ')}</div>}
+      >
+        {/* 1. cascada */}
+        <div style={{ gridColumn: '1 / -1' }}>
+          <Panel titulo={`De las ventas a la utilidad neta · ${periodoTxt}`} nota="Verde suma, rojo resta, azul es un resultado · toca una barra para ver de dónde sale" alto={300}>
+            <BarChart data={k.pasos} margin={{ top: 22, right: 8 }} barCategoryGap="14%">
+              {rejilla}<XAxis dataKey="nombre" tick={{ fontSize: 11, fill: '#6b6652' }} axisLine={false} tickLine={false} interval={0} />{ejeY}
+              <ReferenceLine y={0} stroke="#333" />
+              <Bar dataKey="rango" name="Valor" radius={[6, 6, 6, 6]} cursor="pointer" onClick={(_, i) => abrirLinea(k.pasos[i].k)}>
+                {k.pasos.map((p, i) => <Cell key={i} fill={p.tipo === 'total' ? (p.v >= 0 ? C.azul : C.rojo) : p.tipo === 'suma' ? C.verde : C.rojo} />)}
+                <LabelList dataKey="txt" position="top" style={{ fontSize: 10.5, fontWeight: 800 }} />
+              </Bar>
+            </BarChart>
+          </Panel>
+        </div>
+
+        {/* 2. de cada $100 */}
+        <Detalle titulo="De cada $100 que vendes…">
+          <div style={{ fontSize: 11.5, color: '#6b6652', marginBottom: 10 }}>Dónde se va cada peso de {periodoTxt} y cuánto te queda</div>
+          {a.ventas <= 0 ? <div style={{ fontSize: 13 }}>No hay ventas en este período.</div> : (
+            <>
+              <div style={{ display: 'flex', height: 36, borderRadius: 10, overflow: 'hidden', background: '#eadfa9' }}>
+                {cien.map(([n, v, c]) => <div key={n} title={`${n}: ${$(v)}`} style={{ width: (v / escala) * 100 + '%', background: c }} />)}
+                {a.neto > 0 && <div title={`Te quedan ${$(a.neto)}`} style={{ width: (a.neto / escala) * 100 + '%', background: C.verde }} />}
+              </div>
+              <div style={{ marginTop: 10 }}>
+                {[...cien, ['Te quedan (utilidad neta)', a.neto, a.neto >= 0 ? C.verde : C.rojo]].map(([n, v, c]) => (
+                  <div key={n} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 4px', borderBottom: '1px dashed #E3D79A' }}>
+                    <span style={{ width: 11, height: 11, borderRadius: 3, background: c, display: 'inline-block' }} />
+                    <span style={{ flex: 1, fontSize: 13, fontWeight: 700 }}>{n}</span>
+                    <b style={{ fontSize: 13 }}>${Math.round((v / a.ventas) * 100).toLocaleString('es-CO')}</b>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </Detalle>
+
+        {/* 3. evolución mensual */}
+        <Panel titulo={`Mes a mes · ${anio}`} nota="Barras: ventas · líneas: utilidades · toca un mes para ver su estado de resultados">
+          <ComposedChart data={k.mensual} margin={{ top: 14, right: 8 }}>
+            {degradados}{rejilla}<XAxis dataKey="mes" tick={{ fontSize: 11, fill: '#6b6652' }} axisLine={false} tickLine={false} interval={0} />{ejeY}{tip}
+            <Legend verticalAlign="top" align="right" iconType="circle" wrapperStyle={{ fontSize: 12, top: -4 }} />
+            <ReferenceLine y={0} stroke="#333" />
+            <Bar dataKey="Ventas" fill="url(#gAzul)" radius={[6, 6, 0, 0]} cursor="pointer" onClick={(_, i) => verMes(i)}>
+              {k.mensual.map((_, i) => <Cell key={i} fillOpacity={mes === null || mes === i ? 1 : 0.35} />)}
+            </Bar>
+            <Line dataKey="Bruta" name="Utilidad bruta" type="monotone" stroke={C.verde} strokeWidth={2.5} dot={{ r: 3 }} />
+            <Line dataKey="Operacional" name="Resultado operacional" type="monotone" stroke={C.naranja} strokeWidth={2.5} dot={{ r: 3 }} />
+            <Line dataKey="Neta" name="Utilidad neta" type="monotone" stroke="#7F6000" strokeWidth={2.5} strokeDasharray="5 4" dot={{ r: 3 }} />
+          </ComposedChart>
+        </Panel>
+
+        {/* 4. el estado de resultados */}
+        <Detalle titulo={`Estado de resultados · ${periodoTxt}`} ancho>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <thead>
+              <tr>{['Concepto', periodoTxt, '% de ventas', `Vs ${k.refEtq}`].map((c, i) => <th key={c} style={{ background: C.dorado, padding: '7px 10px', textAlign: i ? 'right' : 'left', fontWeight: 800 }}>{c}</th>)}</tr>
+            </thead>
+            <tbody>
+              {k.lineas.map((l, i) => {
+                const x = delta(l.v, k.lineasRef[i].v), alto = x != null && x > 0
+                const bueno = x == null ? null : l.mejorSi === 'alto' ? l.v >= k.lineasRef[i].v : Math.abs(l.v) <= Math.abs(k.lineasRef[i].v)
+                return (
+                  <tr key={l.k} onClick={() => abrirLinea(l.k)} style={{ cursor: 'pointer', background: l.tipo === 'total' ? '#FBEFC8' : 'transparent', fontWeight: l.tipo === 'total' ? 800 : 500, borderBottom: '1px dashed #E3D79A' }}>
+                    <td style={{ padding: '7px 10px', paddingLeft: l.tipo === 'total' ? 10 : 22 }}>{l.n}</td>
+                    <td style={{ padding: '7px 10px', textAlign: 'right', color: l.tipo === 'total' && l.v < 0 ? C.rojo : 'inherit' }}>{$(l.v)}</td>
+                    <td style={{ padding: '7px 10px', textAlign: 'right', color: '#6b6652' }}>{pTxt(l.v)}</td>
+                    <td style={{ padding: '7px 10px', textAlign: 'right', color: bueno == null ? '#6b6652' : bueno ? '#0a7a3d' : C.rojo }}>{x == null ? '—' : `${alto ? '▲' : '▼'} ${pct1(Math.abs(x))} %`}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          <div style={{ fontSize: 11.5, color: '#6b6652', marginTop: 8, lineHeight: 1.45 }}>Es utilidad causada: las ventas cuentan cuando se facturan, se hayan cobrado o no. El costo de los productos usa el costo por unidad de cada producto, calculado con la materia prima de los lotes que se usaron en la producción más la mezcla. Toca una línea para ver el detalle.</div>
+        </Detalle>
+      </DashboardBase>
+      {dr && <VentanaDetalle {...dr} onClose={() => setDr(null)} />}
+    </>
+  )
+}
+
+/* ---------- SECCIÓN: Costos y rentabilidad por producto ---------- */
+function calcCostos(d, anio, mes, fProd) {
+  const vs = d.ventas.filter((v) => enPer(v.fecha, anio, mes))
+  const todos = porProducto(vs, d.prodStats)
+  const lista = fProd ? todos.filter((p) => p.nombre === fProd) : todos
+  const conCosto = lista.filter((p) => p.conCosto)
+  const valor = sum(conCosto, 'valor'), costo = sum(conCosto, 'costo'), utilidad = valor - costo
+  // en qué se fue la materia prima de lo que se produjo en el período
+  const prod = d.itemsProd.filter((x) => enPer(x.fecha, anio, mes) && (!fProd || x.producto === fProd))
+  const ins = {}
+  prod.forEach((x) => Object.entries(x.ins).forEach(([n, v]) => { const o = ins[n] || (ins[n] = { name: n, value: 0, cant: 0 }); o.value += v.costo; o.cant += v.cant }))
+  const insumos = Object.values(ins).sort((a, b) => b.value - a.value)
+  const top = insumos.slice(0, 7)
+  if (insumos.length > 7) top.push({ name: 'Otros insumos', value: sum(insumos.slice(7), 'value'), cant: 0 })
+  const mejorMargen = [...conCosto].filter((p) => p.margen != null).sort((a, b) => b.margen - a.margen)
+  return {
+    vs, todos, lista, conCosto, sinCosto: lista.filter((p) => !p.conCosto), valor, costo, utilidad, margen: valor > 0 ? (utilidad / valor) * 100 : null,
+    insumos: top, costoProd: sum(prod, 'mp') + sum(prod, 'mezcla'), nProd: prod.length,
+    mejor: mejorMargen[0] || null, peor: mejorMargen[mejorMargen.length - 1] || null, masUtilidad: [...conCosto].sort((a, b) => b.utilidad - a.utilidad)[0] || null,
+  }
+}
+
+function Costos({ anio, setAnio, mes, setMes }) {
+  const d = useDatosRes()
+  const [fProd, setFProd] = useState(null)
+  const [dr, setDr] = useState(null)
+  const k = useMemo(() => calcCostos(d, anio, mes, fProd), [d, anio, mes, fProd])
+  if (d.cargando) return <div style={{ ...caja, fontWeight: 700 }}>Cargando datos…</div>
+  if (d.error) return <div style={{ ...caja, padding: 20 }}>No se pudo leer los datos de costos: {d.error}</div>
+
+  const periodoTxt = mes !== null ? `${MESES[mes]} ${anio}` : String(anio)
+  const mTxt = (m) => (m == null ? 'Sin costo' : `${pct1(m)} %`)
+  const abrir = (o) => setDr({ izq: [], ...o })
+  const verProducto = (p) => {
+    const ps = d.prodStats[p.pid]
+    const filas = []
+    k.vs.forEach((v) => v.items.filter((i) => i.pid === p.pid).forEach((i) => filas.push([fechaBonita(v.fecha), v.folio, v.cliente, String(Math.round(i.cant)), $(i.valor)])))
+    abrir({
+      titulo: p.nombre, subtitulo: `${periodoTxt} · ventas y costo de este producto`,
+      kpis: [['Unidades vendidas', String(Math.round(p.cant))], ['Ventas', $(p.valor)], ['Costo por unidad', p.conCosto ? $(p.unit) : 'Sin costo'], ['Utilidad', p.conCosto ? $(p.utilidad) : '—'], ['Margen', mTxt(p.margen)], ['Precio promedio', $(p.precio)]],
+      desglose: ps ? { titulo: 'En qué se va el costo (toda la producción de este producto)', items: Object.entries(ps.ins).map(([name, v]) => ({ name, value: v.costo })).sort((a, b) => b.value - a.value).slice(0, 6) } : null,
+      cols: ['Fecha', 'Folio', 'Cliente', 'Unidades', 'Venta'], izq: [1, 2],
+      filas: filas.length ? filas.slice(0, 300) : [['—', '', 'No hay ventas', '', '']],
+      filtrar: { texto: `Ver solo ${p.nombre} en todo el reporte`, fn: () => setFProd(p.nombre) },
+    })
+  }
+  const verInsumo = (n) => {
+    const filas = []
+    d.itemsProd.filter((x) => enPer(x.fecha, anio, mes) && (!fProd || x.producto === fProd) && x.ins[n]).forEach((x) => filas.push([fechaBonita(x.fecha), x.producto, String(Math.round(x.ins[n].cant)), $(x.ins[n].costo)]))
+    abrir({
+      titulo: `Insumo: ${n}`, subtitulo: `${periodoTxt} · lo que se usó al producir`,
+      kpis: [['Costo en el período', $(sum(filas.map((f) => ({ v: Number(String(f[3]).replace(/\D/g, '')) })), 'v'))], ['Producciones', String(filas.length)]],
+      cols: ['Fecha', 'Producto', 'Cantidad usada', 'Costo'], izq: [1], filas: filas.length ? filas.slice(0, 300) : [['—', 'Sin datos', '', '']],
+    })
+  }
+
+  const cards = k.lista
+  const chips = []
+  if (k.mejor) chips.push(['🏆', `${k.mejor.nombre} deja el mejor margen`, `${pct1(k.mejor.margen)} % · gana ${$(k.mejor.precio - k.mejor.unit)} por unidad`])
+  if (k.masUtilidad) chips.push(['💰', `${k.masUtilidad.nombre} es el que más utilidad deja`, `${$(k.masUtilidad.utilidad)} en ${periodoTxt}`])
+  if (k.peor && k.peor !== k.mejor) chips.push(['⚠️', `${k.peor.nombre} es el de menor margen`, `${pct1(k.peor.margen)} % · cuesta ${$(k.peor.unit)} y se vende a ${$(k.peor.precio)}`])
+  if (k.sinCosto.length) chips.push(['❓', `${k.sinCosto.length} producto${k.sinCosto.length === 1 ? '' : 's'} sin costo`, k.sinCosto.map((p) => p.nombre).join(', ') + ': no tienen producción registrada'])
+
+  const anatomia = k.conCosto.slice(0, 8).map((p) => ({ name: p.nombre.length > 22 ? p.nombre.slice(0, 21) + '…' : p.nombre, completo: p.nombre, pid: p.pid, 'Materia prima': Math.round(p.unitMP), Mezcla: Math.round(p.unitMezcla), Utilidad: Math.max(0, Math.round(p.precio - p.unit)) }))
+  const puntos = k.conCosto.filter((p) => p.margen != null).map((p) => ({ ...p, z: Math.max(1, Math.abs(p.utilidad)) }))
+  const cols = ['Producto', 'Unidades', 'Precio prom.', 'Costo por unidad', 'Ventas', 'Costo', 'Utilidad', 'Margen']
+
+  return (
+    <>
+      <DashboardBase
+        titulo="Costos y rentabilidad por producto"
+        anio={anio} setAnio={setAnio} mes={mes} setMes={setMes}
+        filtros={[{ titulo: 'Producto', opciones: k.todos.map((p) => p.nombre), valor: fProd, onChange: setFProd }]}
+        lateral={(fila) => <ResumenLateral anio={anio} mes={mes} fila={fila} extra={[['UTILIDAD DE PRODUCTOS', $(k.utilidad), k.utilidad >= 0 ? '#C9E4B4' : '#F4B1B1', k.margen == null ? null : `Margen ${pct1(k.margen)} %`]]} />}
+        exportar={{
+          archivo: `costos-productos-${anio}${mes !== null ? '-' + MESES[mes] : ''}`,
+          hojas: [
+            { nombre: 'Rentabilidad', cols, tipos: ['texto', 'numero', 'moneda', 'moneda', 'moneda', 'moneda', 'moneda', 'texto'], filas: [...k.lista.map((p) => [p.nombre, Math.round(p.cant), p.precio, p.conCosto ? p.unit : null, p.valor, p.conCosto ? p.costo : null, p.conCosto ? p.utilidad : null, mTxt(p.margen)]), ['Total', Math.round(sum(k.lista, 'cant')), null, null, sum(k.lista, 'valor'), k.costo, k.utilidad, mTxt(k.margen)]] },
+            { nombre: 'Costo por insumo', cols: ['Insumo', 'Cantidad usada', 'Costo'], tipos: ['texto', 'numero', 'moneda'], filas: [...k.insumos.map((x) => [x.name, Math.round(x.cant), x.value]), ['Total', null, sum(k.insumos, 'value')]] },
+          ],
+        }}
+        kpis={<>
+          <Kpi label="Ventas de productos" value={$(k.valor)} color={C.azul} sub={`${k.conCosto.length} producto${k.conCosto.length === 1 ? '' : 's'} con costo`} />
+          <Kpi label="Costo de lo vendido" value={$(k.costo)} color={C.rojo} ayuda="Costo por unidad de cada producto × unidades vendidas. El costo por unidad sale de la materia prima de los lotes usados en la producción (al precio al que se compraron) más la mezcla, dividido entre las unidades producidas." />
+          <Kpi label="Utilidad bruta" value={$(k.utilidad)} color={C.verde} subColor={k.utilidad < 0 ? C.rojo : null} sub={k.margen == null ? null : `Margen ${pct1(k.margen)} %`} />
+          <Kpi label="Producido en el período" value={$(k.costoProd)} color={C.naranja} sub={`${k.nProd} producto${k.nProd === 1 ? '' : 's'} fabricado${k.nProd === 1 ? '' : 's'}`} ayuda="Lo que costó fabricar lo que se produjo en el período (materia prima + mezcla), se haya vendido o no." />
+        </>}
+        nota={<div style={{ fontSize: 12 }}>Margen: verde desde {MARGEN_BUENO} %, amarillo desde {MARGEN_JUSTO} %, rojo por debajo. Toca un producto o una gráfica para ver el detalle.</div>}
+      >
+        {/* 1. frases */}
+        <Detalle titulo={`Lo que dicen tus productos · ${periodoTxt}`} ancho>
+          {chips.length === 0
+            ? <div style={{ fontSize: 13 }}>No hay ventas de productos en este período.</div>
+            : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+                {chips.map(([ico, t, s]) => (
+                  <div key={t} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', background: '#FFFDF3', border: '1px solid #E3D79A', borderRadius: 12, padding: '10px 12px' }}>
+                    <div style={{ fontSize: 24, lineHeight: 1 }}>{ico}</div>
+                    <div><div style={{ fontWeight: 800, fontSize: 13.5, lineHeight: 1.3 }}>{t}</div><div style={{ fontSize: 12, color: '#6b6652', marginTop: 2 }}>{s}</div></div>
+                  </div>
+                ))}
+              </div>}
+        </Detalle>
+
+        {/* 2. tarjetas de producto */}
+        <Detalle titulo="Cada producto, su costo y su margen" ancho>
+          <div style={{ fontSize: 11.5, color: '#6b6652', marginBottom: 8 }}>La barra muestra de qué se compone el precio de venta: costo y utilidad · toca una tarjeta</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 10 }}>
+            {cards.map((p) => {
+              const c = colorMargen(p.margen), precio = Math.max(p.precio, 1)
+              const wMP = Math.min(100, (p.unitMP / precio) * 100), wMz = Math.min(100 - wMP, (p.unitMezcla / precio) * 100), wU = Math.max(0, 100 - wMP - wMz)
+              return (
+                <div key={p.pid} onClick={() => verProducto(p)} style={{ cursor: 'pointer', background: '#FFFDF3', border: '1px solid #E3D79A', borderTop: `6px solid ${c}`, borderRadius: 12, padding: '10px 12px', opacity: fProd && fProd !== p.nombre ? 0.4 : 1 }}>
+                  <div style={{ fontWeight: 800, fontSize: 12.5, lineHeight: 1.25, minHeight: 32 }}>{p.nombre}</div>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                    <span style={{ fontSize: 28, fontWeight: 900, color: c }}>{p.margen == null ? '—' : `${pct1(p.margen)} %`}</span>
+                    <span style={{ fontSize: 11, color: '#6b6652' }}>margen</span>
+                  </div>
+                  <div style={{ display: 'flex', height: 9, borderRadius: 5, overflow: 'hidden', background: '#eadfa9', margin: '6px 0 4px' }}>
+                    {p.conCosto && <><div style={{ width: wMP + '%', background: C.naranja }} /><div style={{ width: wMz + '%', background: '#9DA7B3' }} /><div style={{ width: wU + '%', background: C.verde }} /></>}
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#6b6652' }}>
+                    <span>Cuesta {p.conCosto ? $(p.unit) : '—'}</span><span>Vende {$(p.precio)}</span>
+                  </div>
+                  <div style={{ fontSize: 11.5, marginTop: 3 }}><b>{Math.round(p.cant).toLocaleString('es-CO')}</b> und · {p.conCosto ? <>gana <b>{$(p.utilidad)}</b></> : 'sin costo'}</div>
+                </div>
+              )
+            })}
+          </div>
+          <div style={{ fontSize: 11, color: '#6b6652', marginTop: 8 }}><span style={{ color: C.naranja, fontWeight: 800 }}>■</span> materia prima · <span style={{ color: '#9DA7B3', fontWeight: 800 }}>■</span> mezcla · <span style={{ color: C.verde, fontWeight: 800 }}>■</span> utilidad</div>
+        </Detalle>
+
+        {/* 3. mapa de rentabilidad */}
+        <Panel titulo="Mapa de rentabilidad" nota="Hacia la derecha se vende más, hacia arriba deja más margen · el tamaño es la utilidad · toca un punto" alto={320}>
+          <ScatterChart margin={{ top: 14, right: 24, bottom: 8, left: 0 }}>
+            {rejilla}
+            <XAxis type="number" dataKey="cant" name="Unidades" tickFormatter={compacto} tick={{ fontSize: 11, fill: '#6b6652' }} axisLine={false} tickLine={false} />
+            <YAxis type="number" dataKey="margen" name="Margen" tickFormatter={(v) => v + '%'} width={44} tick={{ fontSize: 11, fill: '#6b6652' }} axisLine={false} tickLine={false} />
+            <ZAxis type="number" dataKey="z" range={[120, 900]} />
+            <ReferenceLine y={MARGEN_BUENO} stroke="#00B050" strokeDasharray="4 4" />
+            <ReferenceLine y={MARGEN_JUSTO} stroke="#E6A800" strokeDasharray="4 4" />
+            <Tooltip content={({ active, payload }) => (active && payload && payload.length ? (
+              <div style={{ background: '#fff', border: '1px solid #eadfa9', borderRadius: 10, padding: '8px 12px', fontSize: 12.5, boxShadow: '0 6px 18px rgba(60,45,0,.18)' }}>
+                <b>{payload[0].payload.nombre}</b><div>{Math.round(payload[0].payload.cant)} und · margen {pct1(payload[0].payload.margen)} %</div><div>Utilidad {$(payload[0].payload.utilidad)}</div>
+              </div>) : null)} />
+            <Scatter data={puntos} cursor="pointer" onClick={(e) => { const p = e?.payload || e; if (p && p.pid) verProducto(p) }}>
+              {puntos.map((p, i) => <Cell key={i} fill={colorMargen(p.margen)} fillOpacity={0.8} />)}
+            </Scatter>
+          </ScatterChart>
+        </Panel>
+
+        {/* 4. anatomía del precio */}
+        <Panel titulo="¿De qué se compone el precio?" nota="Por cada unidad vendida: materia prima + mezcla + lo que te queda · toca una barra" alto={320}>
+          <BarChart data={anatomia} layout="vertical" margin={{ right: 16 }}>
+            {rejilla}
+            <XAxis type="number" tickFormatter={compacto} tick={{ fontSize: 11, fill: '#6b6652' }} axisLine={false} tickLine={false} />
+            <YAxis type="category" dataKey="name" width={130} tick={{ fontSize: 10.5, fontWeight: 600 }} axisLine={false} tickLine={false} />
+            {tip}
+            <Legend verticalAlign="bottom" iconType="circle" wrapperStyle={{ fontSize: 11 }} />
+            {[['Materia prima', C.naranja], ['Mezcla', '#9DA7B3'], ['Utilidad', C.verde]].map(([key, fill]) => (
+              <Bar key={key} dataKey={key} stackId="a" fill={fill} cursor="pointer" onClick={(e) => { const p = k.conCosto.find((x) => x.pid === (e.payload?.pid ?? e.pid)); if (p) verProducto(p) }} />
+            ))}
+          </BarChart>
+        </Panel>
+
+        {/* 5. en qué se va la materia prima */}
+        {k.insumos.length === 0
+          ? <Detalle titulo="¿En qué se va la materia prima?"><div style={{ fontSize: 13 }}>No hay producción registrada en este período.</div></Detalle>
+          : <Panel titulo="¿En qué se va la materia prima?" nota={`Lo que costó fabricar en ${periodoTxt}, por insumo · toca una porción`} alto={320}>
+              <PieChart>
+                <Pie data={k.insumos} dataKey="value" nameKey="name" innerRadius="42%" outerRadius="70%" paddingAngle={2} cursor="pointer" onClick={(e) => { const n = nombreDe(e); if (n && n !== 'Otros insumos') verInsumo(n) }}
+                  label={({ percent }) => (percent > 0.05 ? `${(percent * 100).toFixed(0)}%` : '')} labelLine={false}>
+                  {k.insumos.map((_, i) => <Cell key={i} fill={PIE[i % PIE.length]} />)}
+                </Pie>
+                {tip}
+                <Legend verticalAlign="bottom" iconType="circle" wrapperStyle={{ fontSize: 11 }} />
+              </PieChart>
+            </Panel>}
+
+        {/* 6. detalle */}
+        <Detalle titulo={`Rentabilidad por producto · ${periodoTxt}`} alto={380} ancho>
+          <Tabla cols={cols} izq={[0]}
+            filas={[...k.lista.map((p) => [p.nombre, String(Math.round(p.cant)), $(p.precio), p.conCosto ? $(p.unit) : 'Sin costo', $(p.valor), p.conCosto ? $(p.costo) : '—', p.conCosto ? $(p.utilidad) : '—', mTxt(p.margen)]),
+              ['Total', String(Math.round(sum(k.lista, 'cant'))), '', '', $(sum(k.lista, 'valor')), $(k.costo), $(k.utilidad), mTxt(k.margen)]]} />
+        </Detalle>
+      </DashboardBase>
+      {dr && <VentanaDetalle {...dr} onClose={() => setDr(null)} />}
+    </>
+  )
+}
+
 /* ---------- router: ReportesHome le pasa la vista elegida ---------- */
-export const VISTAS_FINANZAS2 = ['gastos']
+export const VISTAS_FINANZAS2 = ['gastos', 'resultados', 'costos']
 
 export default function ReporteFinanzas2({ vista, ...props }) {
   if (vista === 'gastos') return <Gastos {...props} />
+  if (vista === 'resultados') return <Resultados {...props} />
+  if (vista === 'costos') return <Costos {...props} />
   return null
 }

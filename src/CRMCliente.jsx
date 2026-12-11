@@ -672,6 +672,7 @@ export default function CRMCliente({ cliente, vistaPrueba = false, pc = false })
       )}
       {pc && navEl}
       {contenido}
+      {!pc && <div className="noprint" style={{ height: 96 }} />}
       {!pc && navEl}
       {renderHoja()}
       {aviso && <div className="toast" role="status">{aviso}</div>}
