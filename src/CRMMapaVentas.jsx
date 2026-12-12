@@ -113,10 +113,14 @@ function MapaInterno({ vendedor = null, gerencia = false }) {
       q = vendedor ? q.eq('vendedor', vendedor.nombre) : q.not('vendedor', 'is', null)
       const { data: vs } = await q
       const ids = [...new Set((vs || []).map(v => v.cliente_id).filter(Boolean))]
-      const cls = await enLotes('clientes', 'id', ids, 'id,empresa,nombre,encargado,departamento,municipio,comuna,barrio,latitud,longitud')
+      const cls = await enLotes('clientes', 'id', ids, 'id,empresa,nombre,encargado,departamento,municipio,comuna,barrio,latitud,longitud,vendedor_id')
       const clientes = {}; cls.forEach(c => { clientes[c.id] = c })
+      // En el portal del vendedor solo cuentan los clientes asignados a él (clientes.vendedor_id)
+      const propios = vendedor
+        ? (vs || []).filter(v => { const c = clientes[v.cliente_id]; return c && String(c.vendedor_id) === String(vendedor.id) })
+        : (vs || [])
       const actual = [], previo = []
-      ;(vs || []).forEach(v => {
+      propios.forEach(v => {
         const f = fechaCO(v.creado_en)
         const fila = { cid: v.cliente_id, total: Number(v.total || 0) }
         if (f >= periodo.desde && f <= periodo.hasta) actual.push(fila)
@@ -125,7 +129,7 @@ function MapaInterno({ vendedor = null, gerencia = false }) {
       if (vivo) setDatos({ actual, previo, clientes })
     })()
     return () => { vivo = false }
-  }, [periodo.desde, periodo.hasta, vendedor?.nombre])
+  }, [periodo.desde, periodo.hasta, vendedor?.nombre, vendedor?.id])
 
   // Metas por zona del mes
   useEffect(() => {
