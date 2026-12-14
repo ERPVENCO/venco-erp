@@ -5,7 +5,8 @@ import { supabase } from './supabase'
 // Con este helper los fallos dejan de pasar en silencio.
 const ok = (res) => { if (res.error) throw new Error(res.error.message); return res.data }
 
-export default function MateriaPrima() {
+// soloLectura: el rol de planta ve el inventario pero no puede crear, editar ni eliminar
+export default function MateriaPrima({ soloLectura = false }) {
   const [productos, setProductos] = useState([])
   const [loading, setLoading] = useState(true)
   const [mostrarForm, setMostrarForm] = useState(false)
@@ -74,6 +75,7 @@ export default function MateriaPrima() {
   const costoMostrado = (p) => p.costo_promedio ?? p.precio_kg
 
   const abrirEditar = (p) => {
+    if (soloLectura) return
     setEditando(p)
     setNuevo({
       nombre: p.nombre || '',
@@ -96,6 +98,7 @@ export default function MateriaPrima() {
   }
 
   const guardar = async () => {
+    if (soloLectura) return
     if (!nuevo.nombre) { alert('El nombre es obligatorio'); return }
     if (!nuevo.precio_kg) { alert('El costo es obligatorio'); return }
     if (guardando) return
@@ -188,6 +191,7 @@ export default function MateriaPrima() {
   }
 
   const eliminar = async (p) => {
+    if (soloLectura) return
     const { data: enUso } = await supabase
       .from('producto_ingredientes')
       .select('*')
@@ -289,11 +293,14 @@ export default function MateriaPrima() {
           <div style={{ fontSize: 13, color: '#9A8E85', marginTop: 4 }}>
             {productos.length} insumos registrados
             {filtroCategoria !== 'todos' && ` · ${productosFiltrados.length} en esta categoría`}
+            {soloLectura && ' · solo consulta'}
           </div>
         </div>
-        <button onClick={() => setMostrarForm(true)} style={{ background: '#B22222', color: '#fff', border: 'none', borderRadius: 7, padding: '9px 18px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
-          ＋ Nuevo insumo
-        </button>
+        {!soloLectura && (
+          <button onClick={() => setMostrarForm(true)} style={{ background: '#B22222', color: '#fff', border: 'none', borderRadius: 7, padding: '9px 18px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+            ＋ Nuevo insumo
+          </button>
+        )}
       </div>
 
       {/* Filtros */}
@@ -311,7 +318,7 @@ export default function MateriaPrima() {
         ))}
       </div>
 
-      {mostrarForm && (
+      {mostrarForm && !soloLectura && (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 24, marginBottom: 20 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
             <div style={{ fontSize: 14, fontWeight: 600 }}>{editando ? 'Editar insumo' : 'Nuevo insumo'}</div>
@@ -401,7 +408,7 @@ export default function MateriaPrima() {
         <div style={{ textAlign: 'center', padding: 40, color: '#9A8E85', background: '#fff', borderRadius: 9, border: '1px solid #DDD8CF' }}>
           <div style={{ fontSize: 32, marginBottom: 12 }}>🧂</div>
           <div style={{ fontSize: 14, fontWeight: 600 }}>No hay insumos registrados</div>
-          <div style={{ fontSize: 12, marginTop: 4 }}>Haz clic en "Nuevo insumo" para agregar el primero</div>
+          {!soloLectura && <div style={{ fontSize: 12, marginTop: 4 }}>Haz clic en "Nuevo insumo" para agregar el primero</div>}
         </div>
       ) : (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, overflow: 'hidden' }}>
@@ -446,12 +453,16 @@ export default function MateriaPrima() {
                           <button onClick={() => setMateriaDetalle(p)} style={{ background: '#E8F0FB', color: '#1A5FA8', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
                             👁️
                           </button>
-                          <button onClick={() => abrirEditar(p)} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
-                            ✏️
-                          </button>
-                          <button onClick={() => eliminar(p)} style={{ background: '#FCEAEA', color: '#B22222', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
-                            🗑️
-                          </button>
+                          {!soloLectura && (
+                            <>
+                              <button onClick={() => abrirEditar(p)} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
+                                ✏️
+                              </button>
+                              <button onClick={() => eliminar(p)} style={{ background: '#FCEAEA', color: '#B22222', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
+                                🗑️
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>

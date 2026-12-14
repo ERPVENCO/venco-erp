@@ -7,7 +7,8 @@ import { supabase } from './supabase'
 // Con este helper los fallos dejan de pasar en silencio.
 const ok = (res) => { if (res.error) throw new Error(res.error.message); return res.data }
 
-export default function ProductoTerminado() {
+// soloLectura: el rol de planta ve el inventario pero no puede crear, editar ni eliminar
+export default function ProductoTerminado({ soloLectura = false }) {
   const [productos, setProductos] = useState([])
   const [materiasPrimas, setMateriasPrimas] = useState([])
   const [familias, setFamilias] = useState([])
@@ -110,6 +111,7 @@ export default function ProductoTerminado() {
   }
 
   const eliminar = async () => {
+    if (soloLectura) return
     const { error } = await supabase
       .from('productos')
       .delete()
@@ -123,6 +125,7 @@ export default function ProductoTerminado() {
   }
 
   const abrirEditar = async (p) => {
+    if (soloLectura) return
     setEditando(p)
     setNuevo({
       codigo_manual: p.codigo_manual || p.codigo || '',
@@ -160,6 +163,7 @@ export default function ProductoTerminado() {
   }
 
   const guardar = async () => {
+    if (soloLectura) return
     if (!nuevo.codigo_manual) { alert('El código es obligatorio'); return }
     if (!nuevo.nombre) { alert('El nombre es obligatorio'); return }
     if (!nuevo.precio_kg) { alert('El precio 1 es obligatorio'); return }
@@ -311,7 +315,7 @@ export default function ProductoTerminado() {
       )}
 
       {/* Modal eliminar — AQUÍ arriba de todo */}
-      {productoAEliminar && (
+      {productoAEliminar && !soloLectura && (
         <ModalEliminar
           item={productoAEliminar}
           tabla="productos"
@@ -363,11 +367,14 @@ export default function ProductoTerminado() {
           <div style={{ fontSize: 13, color: '#5A4F47', marginTop: 4, fontWeight: 500 }}>
             {productosFiltrados.length} productos registrados
             {filtroFamilia !== 'todos' && ` · filtrando por ${filtroFamilia}`}
+            {soloLectura && ' · solo consulta'}
           </div>
         </div>
-        <button onClick={() => setMostrarForm(true)} style={{ background: '#B22222', color: '#fff', border: 'none', borderRadius: 7, padding: '9px 18px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
-          ＋ Nuevo producto
-        </button>
+        {!soloLectura && (
+          <button onClick={() => setMostrarForm(true)} style={{ background: '#B22222', color: '#fff', border: 'none', borderRadius: 7, padding: '9px 18px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+            ＋ Nuevo producto
+          </button>
+        )}
       </div>
 
       {/* Filtros por familia */}
@@ -385,7 +392,7 @@ export default function ProductoTerminado() {
         ))}
       </div>
 
-      {mostrarForm && (
+      {mostrarForm && !soloLectura && (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 24, marginBottom: 20 }}>
           <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 16 }}>
             {editando ? 'Editar producto terminado' : 'Nuevo producto terminado'}
@@ -591,7 +598,7 @@ export default function ProductoTerminado() {
         <div style={{ textAlign: 'center', padding: 40, color: '#9A8E85', background: '#fff', borderRadius: 9, border: '1px solid #DDD8CF' }}>
           <div style={{ fontSize: 32, marginBottom: 12 }}>🌭</div>
           <div style={{ fontSize: 14, fontWeight: 600 }}>No hay productos terminados</div>
-          <div style={{ fontSize: 12, marginTop: 4 }}>Haz clic en "Nuevo producto" para agregar el primero</div>
+          {!soloLectura && <div style={{ fontSize: 12, marginTop: 4 }}>Haz clic en "Nuevo producto" para agregar el primero</div>}
         </div>
       ) : (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, overflow: 'hidden' }}>
@@ -638,12 +645,16 @@ export default function ProductoTerminado() {
                           <button onClick={() => setProductoDetalle(p)} style={{ background: '#E8F0FB', color: '#1A5FA8', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
                             👁️
                           </button>
-                          <button onClick={() => abrirEditar(p)} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
-                            ✏️
-                          </button>
-                          <button onClick={() => setProductoAEliminar(p)} style={{ background: '#FCEAEA', color: '#B22222', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
-                            🗑️
-                          </button>
+                          {!soloLectura && (
+                            <>
+                              <button onClick={() => abrirEditar(p)} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
+                                ✏️
+                              </button>
+                              <button onClick={() => setProductoAEliminar(p)} style={{ background: '#FCEAEA', color: '#B22222', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 500 }}>
+                                🗑️
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>

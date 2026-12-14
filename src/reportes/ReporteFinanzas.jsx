@@ -1030,7 +1030,7 @@ function calcTope(d, anio, uvt, uvtAnt) {
   return { anio, esActual, tope, topeAnt, titulares, sinTitular }
 }
 
-function useTope(anio) {
+export function useTope(anio) {
   const d = useDatosFinanzas()
   const [, setTick] = useState(0)
   useEffect(() => {

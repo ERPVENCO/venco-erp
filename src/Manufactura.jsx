@@ -179,22 +179,26 @@ const refrescarLotesCajas = async (cajasBorrador) => {
 // ── Permisos ──
 // ÚNICO punto donde se decide qué puede hacer cada usuario. Los módulos preguntan por
 // permisos (ej. puede('formulaciones.ver')), nunca por roles.
-// HOY: todos pueden todo. Cuando se definan los roles, solo se cambia el cuerpo de este hook.
 // Permisos usados: 'formulaciones.ver' · 'costos.ver' · 'batches.editar' · 'batches.eliminar'
 //
+// MODO OPERARIO (sin Formulaciones, sin costos, sin ingredientes, sin eliminar; solo mezcla +
+// nº de baches y siempre con bolsas). Se activa solo para los roles de ROLES_OPERARIO
+// (la cuenta de la planta usa el rol "produccion"). Los demás roles ven todo.
+//
 // ▶ PRUEBA: pon SIMULAR_OPERARIO en true para ver la pantalla como la vería un operario
-//   (sin Formulaciones, sin costos, sin ingredientes, sin eliminar; solo mezcla + nº de baches
-//   y siempre con bolsas). Déjalo en false para el uso normal.
+//   aunque entres como administrador. Déjalo en false para el uso normal.
 const SIMULAR_OPERARIO = false
+const ROLES_OPERARIO = ['produccion']
 
-function usePermisos() {  
-  const puede = (_permiso) => !SIMULAR_OPERARIO
+function usePermisos(rol) {
+  const esOperario = SIMULAR_OPERARIO || ROLES_OPERARIO.includes(rol)
+  const puede = (_permiso) => !esOperario
   return { puede, cargando: false }
 }
 
-export default function Manufactura() {
+export default function Manufactura({ rol }) {
   const [vista, setVista] = useState('menu')
-  const { puede, cargando } = usePermisos()
+  const { puede, cargando } = usePermisos(rol)
   const [emailUsuario, setEmailUsuario] = useState(null)
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => setEmailUsuario(data?.user?.email || 'anonimo')).catch(() => setEmailUsuario('anonimo'))

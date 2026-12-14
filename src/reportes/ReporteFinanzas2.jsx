@@ -19,7 +19,7 @@ import {
    y a VISTAS_FINANZAS2, y agrégala a `secciones` de Finanzas en ReportesHome.
    ===================================================================== */
 
-const pct1 = (v) => v.toLocaleString('es-CO', { maximumFractionDigits: 1 })
+export const pct1 = (v) => v.toLocaleString('es-CO', { maximumFractionDigits: 1 })
 const VIG = 2 * 60 * 1000
 const nombreDe = (d) => d.name ?? d.payload?.name
 
@@ -71,10 +71,10 @@ function useDatosGastos() {
 }
 
 /* ---------- cálculos (funciones puras) ---------- */
-const enPer = (f, y, m) => { const p = partes(f); return p[0] === y && (m === null || p[1] - 1 === m) }
+export const enPer = (f, y, m) => { const p = partes(f); return p[0] === y && (m === null || p[1] - 1 === m) }
 const sumPago = (r, n) => r.pagos.reduce((s, p) => (p[0] === n ? s + p[1] : s), 0)
-const porFechaDesc = (a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0)
-const agrupa = (rows, key) => {
+export const porFechaDesc = (a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0)
+export const agrupa = (rows, key) => {
   const g = {}
   rows.forEach((r) => { const o = g[r[key]] || (g[r[key]] = { name: r[key], value: 0, n: 0 }); o.value += r.monto; o.n += 1 })
   return Object.values(g).sort((a, b) => b.value - a.value)
@@ -513,7 +513,7 @@ function Gastos({ anio, setAnio, mes, setMes }) {
 // Cómo se clasifica cada categoría de gasto dentro del estado de resultados.
 // Para mover una categoría de grupo (o clasificar una nueva) se cambia aquí; las que no estén en la lista
 // van a "Gastos de administración y operación".
-const GRUPOS_RES = {
+export const GRUPOS_RES = {
   costo: 'Otros costos de producción',
   venta: 'Gastos de ventas y distribución',
   admin: 'Gastos de administración y operación',
@@ -528,8 +528,8 @@ const CLASIFICACION = {
   'INCENTIVO VENTA': 'venta', 'GASOLINA': 'venta', 'DOMICILIO': 'venta',
 }
 const claseDe = (cat) => CLASIFICACION[String(cat || '').trim().toUpperCase()] || null
-const MARGEN_BUENO = 30, MARGEN_JUSTO = 15 // % de margen para pintar verde / amarillo / rojo
-const colorMargen = (m) => (m == null ? '#A5A5A5' : m >= MARGEN_BUENO ? C.verde : m >= MARGEN_JUSTO ? '#E6A800' : C.rojo)
+export const MARGEN_BUENO = 30, MARGEN_JUSTO = 15 // % de margen para pintar verde / amarillo / rojo
+export const colorMargen = (m) => (m == null ? '#A5A5A5' : m >= MARGEN_BUENO ? C.verde : m >= MARGEN_JUSTO ? '#E6A800' : C.rojo)
 
 /* ---------- datos ---------- */
 let CACHE_RES = null
@@ -609,7 +609,7 @@ function cargarResultados() {
   }
   return EN_CURSO_RES
 }
-function useDatosRes() {
+export function useDatosRes() {
   const vacio = { ventas: [], prodStats: {}, itemsProd: [], gastos: [], otrosIng: [], anterior: { n: 0, total: 0 }, sinClasificar: [], error: null }
   const [d, setD] = useState(() => (CACHE_RES ? { ...CACHE_RES.d, cargando: false } : { ...vacio, cargando: true }))
   useEffect(() => {
@@ -621,7 +621,7 @@ function useDatosRes() {
 }
 
 /* ---------- cálculos ---------- */
-function resumenPeriodo(d, y, m) {
+export function resumenPeriodo(d, y, m) {
   const vs = d.ventas.filter((v) => enPer(v.fecha, y, m))
   const gs = d.gastos.filter((r) => enPer(r.fecha, y, m))
   const por = (g) => sum(gs.filter((r) => r.grupo === g), 'monto')
@@ -671,7 +671,7 @@ function calcResultados(d, anio, mes) {
 }
 
 // ventas -> una fila por producto (con su costo y margen)
-function porProducto(vs, prodStats) {
+export function porProducto(vs, prodStats) {
   const g = {}
   vs.forEach((v) => v.items.forEach((i) => {
     const o = g[i.pid] || (g[i.pid] = { pid: i.pid, nombre: i.nombre, cant: 0, valor: 0, costo: 0, valorSinCosto: 0 })

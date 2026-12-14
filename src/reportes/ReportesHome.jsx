@@ -32,7 +32,9 @@ const MODULOS = [
     { id: 'costos', nombre: 'Costos y rentabilidad', desc: 'Cuánto cuesta y cuánto deja cada producto.' },
     { id: 'cartera', nombre: 'Cartera', desc: 'Por cobrar, vencido y por pagar.' },
     { id: 'pagar', nombre: 'Cuentas por pagar', desc: 'Proveedores, compromisos de pago y vencimientos.' },
-    { id: 'dashboard', nombre: 'Dashboard final', desc: 'Resumen de todo el módulo.' },
+    { id: 'presupuesto', nombre: 'Presupuesto vs ejecución', desc: 'Cuánto presupuestaste, cuánto llevas y qué te pasaste.' },
+    { id: 'indicadores', nombre: 'Indicadores financieros', desc: 'Márgenes, punto de equilibrio, liquidez y simulador.' },
+    { id: 'dashboard', nombre: 'Dashboard final', desc: 'Tablero de mando con puntaje de salud y alertas.' },
   ],
 },
   {
@@ -2150,7 +2152,7 @@ export default function ReportesHome({ onSalir }) {
       {enReporte && (mod.id === 'finanzas'
         ? (esNuevo
             ? (VISTAS_FINANZAS3.includes(nav.vista)
-                ? <ReporteFinanzas3 vista={nav.vista} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />
+                ? <ReporteFinanzas3 vista={nav.vista} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} ir={(v) => ir('finanzas', v)} />
                 : VISTAS_FINANZAS2.includes(nav.vista)
                   ? <ReporteFinanzas2 vista={nav.vista} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />
                   : <ReporteFinanzasNuevo vista={nav.vista} anio={anio} setAnio={setAnio} mes={mes} setMes={setMes} cat={cat} setCat={setCat} />)

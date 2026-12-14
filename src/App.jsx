@@ -41,11 +41,22 @@ const CargandoModulo = () => (
 const MODULOS_POR_ROL = {
   admin: null, // null = ve todos los módulos, sin filtrar
   ventas: ['dashboard', 'ventas', 'clientes', 'vendedores', 'crm', 'reportes'],
-  produccion: ['dashboard', 'manufactura', 'materia_prima', 'calidad', 'reportes'],
+  produccion: ['manufactura', 'materia_prima', 'producto_terminado', 'calidad'], // sin Panel General ni Reportes (por ahora)
   bodega: ['dashboard', 'materia_prima', 'producto_terminado', 'reportes'],
   compras: ['dashboard', 'compras', 'proveedores', 'reportes'],
   // Vendedor (empleado o freelance con correo de acceso en Vendedores): solo su CRM
   vendedor: ['crm'],
+}
+
+// Módulos que ese rol ve SOLO EN LECTURA (sin botones de crear, editar ni eliminar).
+// Ojo: esconder botones es control de pantalla, no de base de datos (las tablas no tienen RLS).
+const SOLO_LECTURA_POR_ROL = {
+  produccion: ['materia_prima', 'producto_terminado'],
+}
+
+// Módulo con el que abre la app cada rol (si no aparece aquí, abre en el primero de su menú)
+const INICIO_POR_ROL = {
+  produccion: 'manufactura',
 }
 
 // =========================================================
@@ -108,7 +119,7 @@ export default function App() {
   const [modulo, setModulo] = useState('dashboard')
 
   // =========================================================
-  // ROL DEL EMPLEADO
+  // ROL DEL USUARIO
   // =========================================================
   const [rol, setRol] = useState(null)
   const [rolCargado, setRolCargado] = useState(false)
@@ -119,9 +130,10 @@ export default function App() {
     setRolCargado(false)
     const correo = email.toLowerCase()
 
-    const [{ data: emp }, { data: ven }] = await Promise.all([
+    const [{ data: emp }, { data: ven }, { data: acc }] = await Promise.all([
       supabase.from('empleados').select('rol, activo').eq('email', correo).maybeSingle(),
       supabase.from('vendedores').select('*').eq('usuario_email', correo).maybeSingle(),
+      supabase.from('accesos_sistema').select('rol, activo').eq('email', correo).maybeSingle(),
     ])
 
     const vendedorActivo = ven && ven.activo !== false ? ven : null
@@ -131,6 +143,8 @@ export default function App() {
       setRol(emp.rol)
     } else if (vendedorActivo) {
       setRol('vendedor') // vendedor freelance (o sin registro de empleado)
+    } else if (acc && acc.activo !== false) {
+      setRol(acc.rol) // acceso compartido (ej. la planta)
     } else {
       setRol(null) // sin registro o desactivado → sin acceso a módulos
     }
@@ -324,8 +338,14 @@ export default function App() {
   // Si el módulo actualmente seleccionado ya no está permitido
   // (por ejemplo, cambió de rol), lo mandamos de vuelta al panel.
   const moduloPermitido = menu.some(m => m.id === modulo)
-  const primerModulo = menu.find(m => !m.separador)?.id || 'dashboard'
+  const inicioRol = INICIO_POR_ROL[rol]
+  const primerModulo = (inicioRol && menu.some(m => m.id === inicioRol))
+    ? inicioRol
+    : (menu.find(m => !m.separador)?.id || 'dashboard')
   const moduloActivo = moduloPermitido ? modulo : primerModulo
+
+  // ¿Este módulo es de solo consulta para el rol actual?
+  const esSoloLectura = (id) => (SOLO_LECTURA_POR_ROL[rol] || []).includes(id)
 
   // =========================================================
   // ASISTENTE DE VOZ ("Hey Veya")
@@ -359,11 +379,11 @@ export default function App() {
   const renderContenido = () => (
     <Suspense fallback={<CargandoModulo />}>
       {moduloActivo === 'dashboard' && <PanelGeneral />}
-      {moduloActivo === 'materia_prima' && <MateriaPrima />}
-      {moduloActivo === 'producto_terminado' && <ProductoTerminado />}
+      {moduloActivo === 'materia_prima' && <MateriaPrima soloLectura={esSoloLectura('materia_prima')} />}
+      {moduloActivo === 'producto_terminado' && <ProductoTerminado soloLectura={esSoloLectura('producto_terminado')} />}
       {moduloActivo === 'ventas' && <Ventas />}
       {moduloActivo === 'clientes' && <Clientes />}
-      {moduloActivo === 'manufactura' && <Manufactura />}
+      {moduloActivo === 'manufactura' && <Manufactura rol={rol} />}
       {moduloActivo === 'proveedores' && <Proveedores />}
       {moduloActivo === 'compras' && <Compras />}
       {moduloActivo === 'finanzas' && <Finanzas />}

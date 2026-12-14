@@ -4,6 +4,8 @@ import Nomina from './Nomina'
 import PagosNomina from './PagosNomina'
 import PagoFormaModal from './PagoFormaModal'
 import { pagarBonoSuelto, cargarDiasCompensados } from './nominaDatos'
+import AccesosSistema from './AccesosSistema'
+import { llamarFuncionAccesos } from './accesosApi'
 
 const CLAVE_EDICION = '1234'
 
@@ -330,8 +332,9 @@ export default function Empleados() {
 
   // Acceso al sistema (sección independiente en la ficha)
   const [editandoAcceso, setEditandoAcceso] = useState(false)
-  const [accesoForm, setAccesoForm] = useState({ email: '', rol: 'ventas', activo: true })
+  const [accesoForm, setAccesoForm] = useState({ email: '', rol: 'ventas', activo: true, password: '' })
   const [guardandoAcceso, setGuardandoAcceso] = useState(false)
+  const [mostrarAccesos, setMostrarAccesos] = useState(false) // pantalla de accesos compartidos (ej. la planta)
 
   // Documentos del empleado (pestaña dentro de la ficha)
   const [documentos, setDocumentos] = useState([])
@@ -1382,7 +1385,7 @@ export default function Empleados() {
     } else if (accion === 'eliminar') {
       ejecutarEliminar(empleado)
     } else if (accion === 'acceso') {
-      setAccesoForm({ email: empleado.email || '', rol: empleado.rol || 'ventas', activo: empleado.activo !== false })
+      setAccesoForm({ email: empleado.email || '', rol: empleado.rol || 'ventas', activo: empleado.activo !== false, password: '' })
       setEditandoAcceso(true)
     }
   }
@@ -1444,6 +1447,19 @@ export default function Empleados() {
   // ── Acceso al sistema ──
   const guardarAcceso = async () => {
     setGuardandoAcceso(true)
+
+    // Si escribió contraseña, se crea el usuario real (Authentication) y se vincula a la ficha
+    if (accesoForm.password) {
+      if (!accesoForm.email) { alert('Escribe el correo para crear el usuario'); setGuardandoAcceso(false); return }
+      if (accesoForm.password.length < 8) { alert('La contraseña debe tener mínimo 8 caracteres'); setGuardandoAcceso(false); return }
+      const r = await llamarFuncionAccesos({
+        accion: 'crear', email: accesoForm.email, password: accesoForm.password,
+        rol: accesoForm.rol, empleado_id: fichaEmpleado.id
+      })
+      if (!r.ok) { alert('No se pudo crear el usuario: ' + r.error); setGuardandoAcceso(false); return }
+      alert(`Usuario creado.\n\nCorreo: ${accesoForm.email.trim().toLowerCase()}\nContraseña: ${accesoForm.password}\n\nAnótala: no se vuelve a mostrar.`)
+    }
+
     const payload = {
       email: accesoForm.email ? accesoForm.email.trim().toLowerCase() : null,
       rol: accesoForm.email ? accesoForm.rol : null,
@@ -1515,6 +1531,11 @@ export default function Empleados() {
       {/* ================= NÓMINA ================= */}
       {mostrarNomina && (
         <Nomina empleados={empleados} onCerrar={() => setMostrarNomina(false)} pedirClave={solicitarClaveGenerica} />
+      )}
+
+      {/* ================= ACCESOS COMPARTIDOS (ej. la planta) ================= */}
+      {mostrarAccesos && (
+        <AccesosSistema onCerrar={() => setMostrarAccesos(false)} pedirClave={solicitarClaveGenerica} />
       )}
 
       {/* ================= REGISTRO DE ASISTENCIA (kiosco) ================= */}
@@ -2035,8 +2056,12 @@ export default function Empleados() {
                       <label htmlFor="accesoActivoFicha" style={{ fontSize: 13, cursor: 'pointer' }}>Acceso habilitado</label>
                     </div>
                   </div>
+                  <div style={{ marginBottom: 10 }}>
+                    <label style={lbl}>CONTRASEÑA (solo para crear el usuario nuevo)</label>
+                    <input type="text" value={accesoForm.password} onChange={e => setAccesoForm({...accesoForm, password: e.target.value})} placeholder="Mínimo 8 caracteres. Déjala vacía si el usuario ya existe." style={inp} autoComplete="off" />
+                  </div>
                   <div style={{ fontSize: 11, color: '#5A4F47', marginBottom: 10 }}>
-                    ℹ️ Esto solo vincula el correo con su rol dentro del ERP. El usuario/contraseña real todavía se crea en Supabase → Authentication (por ahora).
+                    ℹ️ Con contraseña: se crea el usuario y queda vinculado a esta ficha. Sin contraseña: solo se vincula un correo que ya existe en Authentication.
                   </div>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                     <button onClick={() => setEditandoAcceso(false)} style={{ padding: '6px 14px', border: '1px solid #DDD8CF', borderRadius: 6, background: '#fff', cursor: 'pointer', fontSize: 12 }}>Cancelar</button>
@@ -2814,6 +2839,9 @@ export default function Empleados() {
           <div style={{ fontSize: 13, color: '#5A4F47', marginTop: 4 }}>Administración del personal</div>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button onClick={() => setMostrarAccesos(true)} style={{ background: '#fff', color: '#5A4F47', border: '1px solid #DDD8CF', borderRadius: 7, padding: '9px 18px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+            🔑 Accesos
+          </button>
           <button onClick={() => setMostrarNomina(true)} style={{ background: '#fff', color: '#5A4F47', border: '1px solid #DDD8CF', borderRadius: 7, padding: '9px 18px', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
             💰 Nómina
           </button>
