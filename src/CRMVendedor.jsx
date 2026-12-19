@@ -5,6 +5,7 @@ import CRMCatalogo, { precioLista, nombreLista } from './CRMCatalogo'
 import { BarrasVAzul } from './CRMGrafica'
 import CRMMapaVentas from './CRMMapaVentas'
 import CRMRutaDia from './CRMRutaDia'
+import CRMPortafolio from './CRMPortafolio'
 import {
   Estilos, Hd, Seg, Hoja, Tag, Kp, Barras, BarrasV, FechaRapida, SelectorPeriodo, periodoInicial, etiquetaPeriodo, enPeriodo,
   M, F, hoyISO, diaDe, sumaDias, inicioMes, mesAnterior, nombreMes, mesCorto,
@@ -18,6 +19,7 @@ import {
 // Inicio · Clientes y Prospectos · Pedidos y Cotizaciones · Cartera · Agenda · Reportes
 // Lee y escribe en las tablas crm_* y lee ventas / clientes / productos del ERP.
 // Fase 3: catálogo en cuadrícula + listas de precio autorizadas por vendedor (crm_precios_producto, con crm_precios_vendedor como respaldo).
+// Portafolio / catálogo para distribuidores: se abre desde Pedidos (📘 Portafolio) o desde Inicio.
 // =========================================================
 
 const TABS = [
@@ -640,6 +642,7 @@ export default function CRMVendedor({ vendedor, vistaPrueba = false, pc = false 
           <button className="pri" onClick={() => abrirForm('cot')}>🧾 Nueva cotización</button>
           <button onClick={() => abrir({ k: 'nuevoPro' }, { origen: 'Referido' })}>🌱 Nuevo prospecto</button>
           <button onClick={() => ir('agenda')}>📅 Ver agenda</button>
+          <button onClick={() => ir('port')}>📘 Portafolio</button>
         </div>
         </div></div>
       </>
@@ -738,7 +741,10 @@ export default function CRMVendedor({ vendedor, vistaPrueba = false, pc = false 
       <>
         <div className="row">
           <h1>📦 Pedidos</h1>
-          <button className="pri" onClick={() => abrirForm(esPed ? 'ped' : 'cot')}>➕ Nuevo</button>
+          <span>
+            <button onClick={() => ir('port')}>📘 Portafolio</button>{' '}
+            <button className="pri" onClick={() => abrirForm(esPed ? 'ped' : 'cot')}>➕ Nuevo</button>
+          </span>
         </div>
         <Seg value={sub.p} onChange={v => setSub(s => ({ ...s, p: v }))} opts={[['ped', '📦 Pedidos'], ['cot', '🧾 Cotizaciones']]} />
         {esPed ? (
@@ -1363,11 +1369,17 @@ export default function CRMVendedor({ vendedor, vistaPrueba = false, pc = false 
   else if (tab === 'ncli') contenido = nc ? vistaNuevoCliente() : vistaClientes()
   else if (tab === 'pedidos') contenido = vistaPedidos()
   else if (tab === 'form') contenido = form ? vistaForm() : vistaPedidos()
+  else if (tab === 'port') contenido = (
+    <CRMPortafolio
+      productos={D.productos} permitidas={D.permitidas} permDe={permDe}
+      vendedor={vendedor} hoy={D.hoy} onVolver={() => ir('pedidos')}
+    />
+  )
   else if (tab === 'cartera') contenido = vistaCartera()
   else if (tab === 'agenda') contenido = vistaAgenda()
   else contenido = vistaReportes()
 
-  const tabNav = tab === 'ncli' ? 'clientes' : tab === 'form' ? 'pedidos' : tab
+  const tabNav = tab === 'ncli' ? 'clientes' : (tab === 'form' || tab === 'port') ? 'pedidos' : tab
 
   const navEl = (
     <nav className="cnav noprint">
