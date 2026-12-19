@@ -1,7 +1,7 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useRef } from 'react'
 import { supabase } from './supabase'
 import { precioLista, nombreLista } from './CRMCatalogo'
-import { M, sumaDias, compartirTexto, Hd, Seg } from './crmComun'
+import { M, sumaDias, Hd, Seg } from './crmComun'
 
 // =========================================================
 // PORTAFOLIO + CATÁLOGO PARA DISTRIBUIDORES (portal del vendedor)
@@ -11,7 +11,7 @@ import { M, sumaDias, compartirTexto, Hd, Seg } from './crmComun'
 //    condiciones comerciales y contacto. Los textos de ese Word ya vienen cargados y se pueden editar.
 //  · Catálogo: formato aparte, con portada blanca y cuadrícula de fotos grandes con nombre y precio.
 // Los precios salen de la lista que Gerencia autorizó al vendedor (permitidas / permDe).
-// Se imprime / guarda como PDF o se manda por WhatsApp.
+// El envío es por PDF: se genera el archivo (html2canvas + jsPDF → npm install html2canvas jspdf) y se comparte por WhatsApp u otra app.
 // =========================================================
 
 // El logo va incrustado (es el mismo del Word). Si prefieres otro, cambia esta constante.
@@ -76,6 +76,27 @@ const PLANT_PROD = [
 const plantProd = p => { const n = sinTildes(p.nombre); return PLANT_PROD.find(x => x.t.every(w => n.includes(w))) || null }
 
 const famDe = p => (p.familia || p.categoria || '').trim() || 'Otros productos'
+
+// "… 180g X 10 UNI": cuántas unidades trae el paquete y cuánto pesa cada una (se leen del nombre)
+const nUnidades = p => {
+  const m = String(p.nombre || '').match(/\bx\s*(\d+)\s*(?:uni(?:dades?)?|und?s?|u)\b/i)
+  const n = m ? parseInt(m[1], 10) : 1
+  return n > 1 ? n : 1
+}
+const pesoG = p => {
+  const m = String(p.nombre || '').match(/(\d+(?:[.,]\d+)?)\s*(kgs?|grs?|g)\b/i)
+  if (!m) return 0
+  const v = parseFloat(m[1].replace(',', '.'))
+  return /^kg/i.test(m[2]) ? v * 1000 : v
+}
+const esUnd = s => /^(und?|uni|unidad(es)?)$/i.test(String(s || '').trim())
+// Presentación a mostrar: "2.500 g (10 unidades)" si el nombre trae peso y unidades; si no, la de la base (ignora "Und")
+const etiquetaPres = (p, n) => {
+  const g = pesoG(p)
+  if (g && n > 1) return `${Math.round(g * n).toLocaleString('es-CO')} g (${n} unidades)`
+  if (p.presentacion && !esUnd(p.presentacion)) return p.presentacion
+  return g ? `${Math.round(g).toLocaleString('es-CO')} g` : ''
+}
 
 const fechaLarga = iso => {
   if (!iso) return ''
@@ -184,7 +205,8 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
   const [condiciones, setCondiciones] = useState(CONDICIONES)
   const [contacto, setContacto] = useState(() => contactoInicial(vendedor))
   const [fuera, setFuera] = useState({})                     // ids que el vendedor desmarcó
-  const [ov, setOv] = useState({})                           // precios cambiados a mano por producto
+  const [ov, setOv] = useState({})                           // precios cambiados a mano por producto (precio del paquete)
+  const [mu, setMu] = useState({})                           // unidades por paquete cambiadas a mano
   const [det, setDet] = useState({})                         // detalle (color, presentaciones) por producto
   const [car, setCar] = useState({})                         // características por producto
   const [tit, setTit] = useState({})                         // "Mostrar como": mismo título = misma viñeta
@@ -195,6 +217,9 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
   const [orden, setOrden] = useState([])                     // orden de productos (ids)
   const [ordenFam, setOrdenFam] = useState([])               // orden de familias
   const [msg, setMsg] = useState('')
+  const [pdf, setPdf] = useState(null)                       // PDF ya generado { blob, nombre, firma }
+  const [generando, setGenerando] = useState(false)
+  const docRef = useRef(null)                                // el documento que se convierte en PDF
 
   const esP = modo === 'portafolio'
   const titulo = esP ? tituloP : tituloC
@@ -237,7 +262,7 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
   // Valores por producto: lo que editó el vendedor, si no lo del Word de la empresa, si no lo de la base
   const tituloDe = p => (tit[p.id] || '').trim() || plantProd(p)?.titulo || p.nombre
   const detalleDe = p => det[p.id] !== undefined ? det[p.id]
-    : (plantProd(p)?.detalle || (p.presentacion ? `Presentaciones: ${p.presentacion}` : ''))
+    : (plantProd(p)?.detalle || (etiquetaPres(p, nUnidades(p)) ? `Presentaciones: ${etiquetaPres(p, nUnidades(p))}` : ''))
   const carDe = p => car[p.id] !== undefined ? car[p.id] : (plantProd(p)?.car || p.descripcion || '')
 
   // Valores por familia
@@ -254,11 +279,13 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
       const base = precioLista(p, lista)
       const autorizado = permDe(p.id).includes(Number(lista)) && base > 0
       const manual = ov[p.id] !== undefined && ov[p.id] !== '' ? Number(ov[p.id]) : null
-      const precio = manual !== null ? manual : Math.round(base * (1 + (Number(ajuste) || 0) / 100))
-      const elegible = conPrecios ? autorizado : true
-      return { p, base, precio, autorizado, elegible, incluido: elegible && !fuera[p.id], foto: urlFoto(p) }
+      const nAuto = nUnidades(p)
+      const n = mu[p.id] !== undefined && mu[p.id] !== '' ? Math.max(1, parseInt(mu[p.id], 10) || 1) : nAuto
+      const unit = autorizado ? Math.round(base * (1 + (Number(ajuste) || 0) / 100)) : 0   // precio por unidad (de la lista)
+      const precio = manual !== null ? manual : unit * n                                    // precio del paquete
+      return { p, base, unit, n, nAuto, precio, autorizado, incluido: !fuera[p.id], foto: urlFoto(p) }
     })
-  }, [productos, idsOrden, lista, ajuste, ov, fuera, conPrecios, permDe])
+  }, [productos, idsOrden, lista, ajuste, ov, mu, fuera, permDe])
 
   // Familias → viñetas (productos con el mismo título se juntan en una sola)
   const grupos = useMemo(() => {
@@ -291,27 +318,107 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
     const u = [...new Set(en.filas.map(f => f.foto).filter(Boolean))].slice(0, 3)
     return u.length ? u : ['']
   }
+  const precioTxt = f => (f.precio > 0 ? M(f.precio) : 'Consultar')
   const preciosEntrada = (en, sinTitulo) => {
-    if (sinTitulo) return en.filas.map(f => `- ${f.p.presentacion || f.p.nombre} = Precio por paquete ${M(f.precio)}`)
-    if (en.filas.length === 1) return [`Precio: ${M(en.filas[0].precio)} / ${en.filas[0].p.unidad || 'kg'}`]
-    return [`Precio: ${en.filas.map(f => `${M(f.precio)}${f.p.presentacion ? ` (${f.p.presentacion})` : ''}`).join(' · ')}`]
+    if (sinTitulo) return en.filas.map(f => `- ${etiquetaPres(f.p, f.n) || f.p.nombre} = Precio por paquete ${precioTxt(f)}`)
+    if (en.filas.length === 1) {
+      const f = en.filas[0]
+      return [`Precio: ${f.precio > 0 ? (f.n > 1 ? `${M(f.precio)} el paquete de ${f.n} unidades` : `${M(f.precio)} / ${f.p.unidad || 'kg'}`) : 'Consultar'}`]
+    }
+    return [`Precio: ${en.filas.map(f => `${precioTxt(f)}${etiquetaPres(f.p, f.n) ? ` (${etiquetaPres(f.p, f.n)})` : ''}`).join(' · ')}`]
   }
 
   const nIncl = filas.filter(f => f.incluido).length
   const conFoto = productos.filter(p => urlFoto(p)).length
+  const firma = JSON.stringify([modo, tituloP, tituloC, para, fecha, conFecha, vigencia, lista, ajuste, conPrecios, conFotos, presentacion, condiciones, contacto, fuera, ov, mu, det, car, tit, famTxt, famIng, famEmp, famNom, idsOrden, famsOrden])
+  const pdfVigente = !!pdf && pdf.firma === firma
   const subFecha = [conFecha ? fechaLarga(fecha) : '', para ? `Preparado para ${para}` : ''].filter(Boolean).join(' · ')
   const lineaVig = conPrecios && vigencia ? `Precios vigentes hasta el ${fechaLarga(vigencia)}` : ''
   const pieTexto = [condiciones.trim(), contacto.trim()].filter(Boolean).join('\n\n')
 
-  const textoWA = () => {
-    const l = [`*${titulo}* · AHUMADOS M&Y`, para ? `Preparado para: ${para}` : '', conFecha ? `Fecha: ${fechaLarga(fecha)}` : '', lineaVig, '']
-    grupos.forEach(g => {
-      l.push(`*${g.nombre}*`)
-      g.filas.forEach(f => l.push(`• ${f.p.nombre}${f.p.presentacion ? ' (' + f.p.presentacion + ')' : ''}${conPrecios ? ': ' + M(f.precio) + ' / ' + (f.p.unidad || 'kg') : ''}`))
-      l.push('')
-    })
-    if (contacto.trim()) l.push(contacto.trim())
-    return l.filter((x, i, a) => x !== '' || a[i - 1] !== '').join('\n')
+  const nombreArchivo = () =>
+    `${esP ? 'Portafolio' : 'Catalogo'}_AhumadosMY${para ? '_' + para.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_') : ''}.pdf`
+
+  // Convierte el documento en un PDF tamaño carta. Los cortes de página se hacen entre productos / familias, no a mitad de uno.
+  const generarPDF = async () => {
+    const el = docRef.current
+    if (!el) return
+    setGenerando(true); setPdf(null)
+    try {
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas'), import('jspdf')])
+      const ESC = 2
+      let cortes = []
+      const canvas = await html2canvas(el, {
+        scale: ESC, useCORS: true, backgroundColor: '#ffffff', windowWidth: 900, logging: false,
+        onclone: (_d, clon) => {
+          clon.style.border = '0'; clon.style.boxShadow = 'none'; clon.style.borderRadius = '0'
+          const base = clon.getBoundingClientRect().top
+          const set = new Set()
+          const add = n => set.add(Math.round((n.getBoundingClientRect().top - base) * ESC))
+          clon.querySelectorAll(':scope > h2').forEach(add)
+          const fams = [...clon.querySelectorAll(esP ? ':scope > div:not(.hd)' : ':scope > .cu > div')]
+          fams.forEach((fam, i) => {
+            if (i > 0) add(fam)
+            fam.querySelectorAll('.blk').forEach((b, k) => { if (k > 0) add(b) })
+            const items = [...fam.querySelectorAll('.gr > .it')]
+            if (items.length) {
+              const t0 = items[0].getBoundingClientRect().top
+              items.forEach(n => { if (Math.abs(n.getBoundingClientRect().top - t0) > 2) add(n) })
+            }
+          })
+          cortes = [...set].sort((a, b) => a - b)
+        },
+      })
+      const doc = new jsPDF({ unit: 'mm', format: 'letter', orientation: 'portrait' })
+      const PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight()
+      const mLat = esP ? 0 : 6, mSup = 10
+      const wmm = PW - 2 * mLat
+      const pxPorMm = canvas.width / wmm
+      const pagPx = Math.floor((PH - 2 * mSup) * pxPorMm)
+      let y = 0, pag = 0
+      while (y < canvas.height - 2) {
+        let fin = Math.min(y + pagPx, canvas.height)
+        if (fin < canvas.height) {
+          const c = cortes.filter(v => v > y + pagPx * 0.35 && v <= fin).pop()
+          if (c) fin = c
+        }
+        const alto = fin - y
+        const rebanada = document.createElement('canvas')
+        rebanada.width = canvas.width; rebanada.height = alto
+        const ctx = rebanada.getContext('2d')
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, rebanada.width, rebanada.height)
+        ctx.drawImage(canvas, 0, y, canvas.width, alto, 0, 0, canvas.width, alto)
+        if (pag > 0) doc.addPage()
+        doc.addImage(rebanada.toDataURL('image/jpeg', 0.92), 'JPEG', mLat, mSup, wmm, alto / pxPorMm)
+        y = fin; pag++
+      }
+      setPdf({ blob: doc.output('blob'), nombre: nombreArchivo(), firma })
+    } catch (e) {
+      const m = String((e && e.message) || e)
+      toast('No se pudo generar el PDF: ' + m + (/import|module|resolve/i.test(m) ? ' (¿ya corriste npm install html2canvas jspdf?)' : ''))
+    } finally {
+      setGenerando(false)
+    }
+  }
+
+  const descargarPDF = () => {
+    if (!pdf) return
+    const url = URL.createObjectURL(pdf.blob)
+    const a = document.createElement('a')
+    a.href = url; a.download = pdf.nombre
+    document.body.appendChild(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 4000)
+  }
+
+  // Comparte el PDF con el menú del celular (WhatsApp, correo…); si el navegador no puede, lo descarga
+  const enviarPDF = async () => {
+    if (!pdf) return
+    const file = new File([pdf.blob], pdf.nombre, { type: 'application/pdf' })
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: titulo, text: `${titulo} · Ahumados M&Y` }); return } catch (e) { if (e && e.name === 'AbortError') return }
+    }
+    descargarPDF()
+    toast('Se descargó el PDF. Adjúntalo en WhatsApp (en el PC, arrástralo a WhatsApp Web).')
   }
 
   return (
@@ -365,39 +472,67 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
           )}
         </div>
 
-        <details className="card pf-ed">
-          <summary><b>🥓 Productos incluidos ({nIncl} de {filas.filter(f => f.elegible).length})</b></summary>
+        <details className="card pf-ed" open>
+          <summary><b>🥓 Productos incluidos ({nIncl} de {filas.length})</b></summary>
+          <div className="acts" style={{ margin: '8px 0' }}>
+            <button onClick={() => setFuera({})}>✅ Marcar todos</button>
+            <button onClick={() => setFuera(Object.fromEntries(filas.map(f => [f.p.id, true])))}>⬜ Quitar todos</button>
+          </div>
           <div className="mut" style={{ margin: '6px 0' }}>
-            Usa ▲ ▼ para ordenar dentro de su familia.
+            Marca los productos que quieres mostrar. Usa ▲ ▼ para ordenar dentro de su familia.
+            {conPrecios && ' Si un producto no tiene precio en la lista elegida, sale «Consultar» (o escríbele el precio a mano).'}
             {esP && ' Los productos con el mismo «Mostrar como» (ej. la misma tocineta en caramelo y rojo) se juntan en una sola viñeta con sus fotos.'}
           </div>
-          {filas.map(f => (
-            <div className="pf-fila" key={f.p.id} style={f.elegible ? undefined : { opacity: 0.5 }}>
-              <div className="f1">
-                <input type="checkbox" style={{ width: 20, height: 20 }} disabled={!f.elegible} checked={f.incluido}
-                  onChange={e => setFuera(s => ({ ...s, [f.p.id]: !e.target.checked }))} aria-label={f.p.nombre} />
-                <span className="n">{f.p.nombre}<span className="mut"> · {famDe(f.p)}{!f.elegible ? ' · sin precio en esta lista' : ''}</span></span>
-                <button className="pf-mv" onClick={() => mover(f.p.id, -1)} aria-label="Subir">▲</button>
-                <button className="pf-mv" onClick={() => mover(f.p.id, 1)} aria-label="Bajar">▼</button>
-                {conPrecios && f.elegible && (
-                  <input type="number" inputMode="numeric" value={ov[f.p.id] ?? ''} placeholder={String(f.precio)}
-                    onChange={e => setOv(s => ({ ...s, [f.p.id]: e.target.value }))} aria-label={'Precio de ' + f.p.nombre} />
-                )}
+          {famsOrden.map(fm => {
+            const fs = filas.filter(f => famDe(f.p) === fm)
+            if (!fs.length) return null
+            return (
+              <div key={fm}>
+                <div className="row" style={{ margin: '12px 0 2px' }}>
+                  <b>{nomFam(fm)}</b>
+                  <span>
+                    <button className="pf-mv" onClick={() => setFuera(s => { const n = { ...s }; fs.forEach(f => { delete n[f.p.id] }); return n })}>✅ todos</button>{' '}
+                    <button className="pf-mv" onClick={() => setFuera(s => { const n = { ...s }; fs.forEach(f => { n[f.p.id] = true }); return n })}>⬜ ninguno</button>
+                  </span>
+                </div>
+                {fs.map(f => (
+                  <div className="pf-fila" key={f.p.id}>
+                    <div className="f1">
+                      <input type="checkbox" style={{ width: 20, height: 20 }} checked={f.incluido}
+                        onChange={e => setFuera(s => ({ ...s, [f.p.id]: !e.target.checked }))} aria-label={f.p.nombre} />
+                      <span className="n">{f.p.nombre}{conPrecios && !f.autorizado ? <span className="mut"> · sin precio en esta lista</span> : null}</span>
+                      <button className="pf-mv" onClick={() => mover(f.p.id, -1)} aria-label="Subir">▲</button>
+                      <button className="pf-mv" onClick={() => mover(f.p.id, 1)} aria-label="Bajar">▼</button>
+                      {conPrecios && (
+                        <input type="number" inputMode="numeric" value={ov[f.p.id] ?? ''} placeholder={f.precio > 0 ? String(f.precio) : 'precio'}
+                          onChange={e => setOv(s => ({ ...s, [f.p.id]: e.target.value }))} aria-label={'Precio de ' + f.p.nombre} />
+                      )}
+                    </div>
+                    {conPrecios && (f.nAuto > 1 || mu[f.p.id] !== undefined) && (
+                      <div className="mut" style={{ margin: '4px 0 0 28px' }}>
+                        📦 Unidades por paquete{' '}
+                        <input type="number" min="1" style={{ width: 60 }} value={mu[f.p.id] ?? ''} placeholder={String(f.nAuto)}
+                          onChange={e => setMu(s => ({ ...s, [f.p.id]: e.target.value }))} aria-label={'Unidades por paquete de ' + f.p.nombre} />
+                        {' '}· {M(f.unit)} c/u × {f.n} = <b>{M(f.unit * f.n)}</b>
+                      </div>
+                    )}
+                    {esP && (
+                      <details>
+                        <summary>✏️ Título, detalle y características</summary>
+                        <label>Mostrar como</label>
+                        <input value={tit[f.p.id] ?? ''} placeholder={tituloDe(f.p)} onChange={e => setTit(s => ({ ...s, [f.p.id]: e.target.value }))} />
+                        <label>Detalle (color, presentaciones…)</label>
+                        <textarea rows={3} value={detalleDe(f.p)} onChange={e => setDet(s => ({ ...s, [f.p.id]: e.target.value }))}
+                          placeholder={'Disponible en color Caramelo y Rojo\nPresentaciones: Paquete de 500 g y 950 g'} />
+                        <label>Características</label>
+                        <textarea rows={3} value={carDe(f.p)} onChange={e => setCar(s => ({ ...s, [f.p.id]: e.target.value }))} />
+                      </details>
+                    )}
+                  </div>
+                ))}
               </div>
-              {esP && f.elegible && (
-                <details>
-                  <summary>✏️ Título, detalle y características</summary>
-                  <label>Mostrar como</label>
-                  <input value={tit[f.p.id] ?? ''} placeholder={tituloDe(f.p)} onChange={e => setTit(s => ({ ...s, [f.p.id]: e.target.value }))} />
-                  <label>Detalle (color, presentaciones…)</label>
-                  <textarea rows={3} value={detalleDe(f.p)} onChange={e => setDet(s => ({ ...s, [f.p.id]: e.target.value }))}
-                    placeholder={'Disponible en color Caramelo y Rojo\nPresentaciones: Paquete de 500 g y 950 g'} />
-                  <label>Características</label>
-                  <textarea rows={3} value={carDe(f.p)} onChange={e => setCar(s => ({ ...s, [f.p.id]: e.target.value }))} />
-                </details>
-              )}
-            </div>
-          ))}
+            )
+          })}
           <div className="mut" style={{ marginTop: 6 }}>Deja el precio vacío para usar el de la lista (con el ajuste general).</div>
         </details>
 
@@ -437,21 +572,28 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
         </details>
 
         <div className="acts">
-          <button className="pri" disabled={!nIncl} onClick={() => window.print()}>🖨️ Imprimir / guardar PDF</button>
-          <button disabled={!nIncl} onClick={async () => {
-            const r = await compartirTexto(textoWA())
-            if (r === 'copiado') toast('Texto copiado: pégalo en WhatsApp')
-            else if (r === 'error') toast('No se pudo compartir')
-          }}>📲 Enviar lista por WhatsApp</button>
+          <button className="pri" disabled={!nIncl || generando} onClick={generarPDF}>
+            {generando ? '⏳ Generando PDF…' : pdfVigente ? '🔄 Volver a generar PDF' : '📄 Generar PDF'}
+          </button>
+          <button disabled={!nIncl || generando} onClick={() => window.print()}>🖨️ Imprimir</button>
         </div>
+        {pdfVigente && (
+          <div className="card">
+            <b>✅ PDF listo</b> <span className="mut">{pdf.nombre} · {Math.max(1, Math.round(pdf.blob.size / 1024))} KB</span>
+            <div className="acts">
+              <button className="pri" onClick={enviarPDF}>📲 Enviar PDF</button>
+              <button onClick={descargarPDF}>⬇️ Descargar</button>
+            </div>
+          </div>
+        )}
         {msg && <div className="al">{msg}</div>}
-        <div className="mut">En el celular, al imprimir elige «Guardar como PDF» y luego compártelo.</div>
+        <div className="mut">«Enviar PDF» abre el menú de compartir del celular (WhatsApp, correo…); si el navegador no lo permite, descarga el archivo. Si cambias algo, vuelve a generar el PDF.</div>
       </div>
 
       {/* ---------- DOCUMENTO (lo que se imprime) ---------- */}
       {esP ? (
         <div className="pf-pg">
-          <div className="pf-w">
+          <div className="pf-w" ref={docRef}>
             <div className="hd"><img src={LOGO} alt="Ahumados M&Y" /></div>
             <h1 className="tit">{titulo}</h1>
             <p className="emp">AHUMADOS M&amp;Y<br />100% Sabor.</p>
@@ -508,7 +650,7 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
           </div>
         </div>
       ) : (
-        <div className="pf-c">
+        <div className="pf-c" ref={docRef}>
           <div className="cab">
             <img src={LOGO} alt="Ahumados M&Y" />
             <div><h1>{titulo}</h1><span>AHUMADOS M&amp;Y · 100% Sabor.</span></div>
@@ -525,8 +667,9 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
                     <div className="it" key={f.p.id}>
                       {conFotos && <Foto src={f.foto} alt={f.p.nombre} letra={(f.p.nombre || '?')[0]} />}
                       <b>{f.p.nombre}</b>
-                      {f.p.presentacion ? <span>{f.p.presentacion}</span> : null}
-                      {conPrecios ? <div className="p">{M(f.precio)} <small>/ {f.p.unidad || 'kg'}</small></div> : null}
+                      {etiquetaPres(f.p, f.n) ? <span>{etiquetaPres(f.p, f.n)}</span> : null}
+                      {conPrecios ? (f.precio > 0 ? <div className="p">{M(f.precio)} <small>{f.n > 1 ? `/ paquete de ${f.n}` : `/ ${f.p.unidad || 'kg'}`}</small></div> : <div className="p"><small>Consultar precio</small></div>) : null}
+                      {conPrecios && f.n > 1 && f.unit > 0 && (ov[f.p.id] === undefined || ov[f.p.id] === '') ? <span>{M(f.unit)} c/u</span> : null}
                     </div>
                   ))}
                 </div>
