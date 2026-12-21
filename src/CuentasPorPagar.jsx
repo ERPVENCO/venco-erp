@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase";
 import AbonoGeneral from "./AbonoGeneral";
+import EstadoCuenta from "./EstadoCuenta";
+
 
 // ------------------------------------------------------------------
 // Ahumados M&Y — Cuentas por Pagar
@@ -80,6 +82,7 @@ const auditar = async (accion, tabla, descripcion, datosAnteriores = null) => {
 
 export default function CuentasPorPagar({ onVolver }) {
   const [cuentas, setCuentas] = useState([]);
+  const [verEstado, setVerEstado] = useState(false);
   const [abonos, setAbonos] = useState({}); // { compra_id: [egresos...] }
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState("");
@@ -359,14 +362,17 @@ export default function CuentasPorPagar({ onVolver }) {
           <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>📤 Cuentas por Pagar</div>
           <p style={{ color: "#9A8E85", fontSize: 12, margin: 0 }}>Compras y gastos a crédito pendientes de pago</p>
         </div>
+        <button onClick={() => setVerEstado(true)} style={{ ...btnSecundario, marginLeft: "auto" }}>📄 Estado de cuenta</button>
+
         <button
           onClick={() => { setFormSaldo({ ...saldoVacio, fecha: hoyBogota() }); setModalSaldo(true); }}
           style={{ background: "#1A5FA8", color: "#fff", border: "none", borderRadius: 7, padding: "9px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer" }}
         >
+
           ＋ Saldo anterior
         </button>
       </div>
-
+      {verEstado && <EstadoCuenta proveedorInicial={filtroProveedor} onClose={() => setVerEstado(false)} />}
       {error && (
         <div style={{ background: "#fdecea", color: COLOR_ROJO, padding: "10px 14px", borderRadius: 8, marginBottom: 16, fontSize: 13 }}>
           {error}

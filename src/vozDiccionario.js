@@ -7,6 +7,7 @@ export const CORRECCIONES = {
   yohe: 'Yohe',
   baches:'Batches',
   bache:'Batches',
+  liso:'listo',
 }
 
 export function corregirNombres(texto) {
