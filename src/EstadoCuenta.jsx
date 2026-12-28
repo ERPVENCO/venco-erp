@@ -8,11 +8,21 @@ import { descargarXLSX, diaBogota } from "./reportes/ReporteFinanzas";
 const cop = (v) => (v < 0 ? "-$ " : "$ ") + Math.round(Math.abs(v || 0)).toLocaleString("es-CO");
 const dmy = (f) => String(f || "").split("-").reverse().join("/");
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const COLS = ["Fecha", "Documento", "Detalle", "Compras", "Pagos", "Saldo"];
+// Qué cambia entre cuentas por pagar (proveedores) y por cobrar (clientes)
+const CFG = {
+  cxp: { vista: "vista_cuentas_por_pagar", id: "compra_id", nom: "proveedor_nombre", sin: "Sin proveedor", terceros: "proveedores", tercero: "proveedor", pagosTabla: "egresos", link: "compra_id",
+    filtroPagos: (q) => q.eq("tipo_registro", "abono_cxp"), cargo: "Compras", pago: "Pagos", cargoTxt: "compra", pagoTxt: "pago", pagoDet: "Pago", docDet: "Compra a crédito",
+    fecha: (c) => String(c.fecha_compra || "").slice(0, 10), factura: (c) => c.factura_proveedor, saldoTxt: "Saldo pendiente", cuenta: "la cuenta por pagar" },
+  cxc: { vista: "vista_cuentas_por_cobrar", id: "venta_id", nom: "cliente_nombre", sin: "Sin cliente", terceros: "clientes", tercero: "cliente", pagosTabla: "ingresos", link: "venta_id",
+    filtroPagos: (q) => q.not("venta_id", "is", null), cargo: "Ventas", pago: "Cobros", cargoTxt: "venta", pagoTxt: "cobro", pagoDet: "Cobro", docDet: "Venta a crédito",
+    fecha: (c) => diaBogota(c.creado_en), factura: () => "", saldoTxt: "Saldo por cobrar", cuenta: "la cuenta por cobrar" },
+};
 const campo = { padding: "8px 10px", borderRadius: 6, border: "1px solid #ccc", fontSize: 13 };
 const boton = { ...campo, cursor: "pointer", fontWeight: 700, background: "#fff" };
 
-export default function EstadoCuenta({ proveedorInicial = "", onClose }) {
+export default function EstadoCuenta({ tipo = "cxp", proveedorInicial = "", onClose }) {
+  const K = CFG[tipo] || CFG.cxp;
+  const COLS = ["Fecha", "Documento", "Detalle", K.cargo, K.pago, "Saldo"];
   const [datos, setDatos] = useState(null);
   const [error, setError] = useState("");
   const [prov, setProv] = useState(proveedorInicial || "");
@@ -26,16 +36,16 @@ export default function EstadoCuenta({ proveedorInicial = "", onClose }) {
   useEffect(() => {
     (async () => {
       const [c, p, t] = await Promise.all([
-        supabase.from("vista_cuentas_por_pagar").select("*").range(0, 9999),
-        supabase.from("egresos").select("*").eq("tipo_registro", "abono_cxp").range(0, 9999),
-        supabase.from("proveedores").select("*").range(0, 9999),
+        supabase.from(K.vista).select("*").range(0, 9999),
+        K.filtroPagos(supabase.from(K.pagosTabla).select("*")).range(0, 9999),
+        supabase.from(K.terceros).select("*").range(0, 9999),
       ]);
       if (c.error || p.error) return setError((c.error || p.error).message);
       setDatos({ compras: c.data || [], pagos: p.data || [], terceros: t.data || [] });
     })();
   }, []);
 
-  const nombre = (c) => String(c.proveedor_nombre || "Sin proveedor").trim();
+  const nombre = (c) => String(c[K.nom] || K.sin).trim();
   const nombres = datos ? [...new Set(datos.compras.map(nombre))].sort() : [];
   const elegido = nombres.find((n) => n.toLowerCase() === prov.trim().toLowerCase());
 
@@ -46,10 +56,10 @@ export default function EstadoCuenta({ proveedorInicial = "", onClose }) {
 
   // movimientos en orden de fecha; las compras van antes que los pagos del mismo día
   const compras = elegido ? datos.compras.filter((c) => nombre(c) === elegido) : [];
-  const porId = Object.fromEntries(compras.map((c) => [c.compra_id, c]));
+  const porId = Object.fromEntries(compras.map((c) => [c[K.id], c]));
   const movs = [
-    ...compras.map((c) => ({ f: String(c.fecha_compra || "").slice(0, 10), o: 0, doc: c.folio, det: c.factura_proveedor ? "Factura " + c.factura_proveedor : "Compra a crédito", cargo: Number(c.total) || 0, pago: 0 })),
-    ...(datos?.pagos || []).filter((p) => porId[p.compra_id]).map((p) => ({ f: diaBogota(p.fecha), o: 1, doc: porId[p.compra_id].folio, det: "Pago " + (p.metodo_pago || ""), cargo: 0, pago: Number(p.monto) || 0 })),
+    ...compras.map((c) => ({ f: K.fecha(c), o: 0, doc: c.folio, det: K.factura(c) ? "Factura " + K.factura(c) : K.docDet, cargo: Number(c.total) || 0, pago: 0 })),
+    ...(datos?.pagos || []).filter((p) => porId[p[K.link]]).map((p) => ({ f: String(p.fecha || "").slice(0, 10), o: 1, doc: porId[p[K.link]].folio, det: K.pagoDet + " " + (p.metodo_pago || ""), cargo: 0, pago: Number(p.monto) || 0 })),
   ].sort((a, b) => a.f.localeCompare(b.f) || a.o - b.o);
 
   let saldo = 0, anterior = 0;
@@ -77,7 +87,7 @@ export default function EstadoCuenta({ proveedorInicial = "", onClose }) {
     if (!w) return setError("El navegador bloqueó la ventana. Permite las ventanas emergentes e intenta de nuevo.");
     const tr = (f, t) => "<tr>" + f.map((v, i) => `<${t}${i > 2 ? ' class="n"' : ""}>${esc(v)}</${t}>`).join("") + "</tr>";
     w.document.write(`<title>Estado de cuenta ${esc(elegido)}</title><style>body{font-family:Arial;font-size:12px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:5px;text-align:left}th{background:#D9C46A}.n{text-align:right}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}</style>
-<h2>Ahumados M&amp;Y · Estado de cuenta</h2><p><b>${esc(elegido)}</b><br>${periodo}</p><table><thead>${tr(COLS, "th")}</thead><tbody>${tabla.map((f) => tr(f, "td")).join("")}</tbody></table><h3>Saldo pendiente: ${cop(saldo)}</h3>`);
+<h2>Ahumados M&amp;Y · Estado de cuenta</h2><p><b>${esc(elegido)}</b><br>${periodo}</p><table><thead>${tr(COLS, "th")}</thead><tbody>${tabla.map((f) => tr(f, "td")).join("")}</tbody></table><h3>${K.saldoTxt}: ${cop(saldo)}</h3>`);
     w.document.close();
     w.focus();
     setTimeout(() => w.print(), 300);
@@ -94,7 +104,7 @@ export default function EstadoCuenta({ proveedorInicial = "", onClose }) {
       hoja.style.cssText = "position:fixed;left:-10000px;top:0;width:780px;padding:24px;background:#fff;color:#000;font:12px Arial";
       hoja.innerHTML = `<h2 style="margin:0 0 6px">Ahumados M&amp;Y · Estado de cuenta</h2><p><b>${esc(elegido)}</b><br>${periodo}</p>
 <table style="width:100%;border-collapse:collapse">${fila(COLS, "th", "background:#D9C46A")}${tabla.slice(i * porPagina, (i + 1) * porPagina).map((f) => fila(f, "td")).join("")}</table>
-${i === paginas - 1 ? `<h3>Saldo pendiente: ${cop(saldo)}</h3>` : ""}<p style="text-align:right;color:#666">Página ${i + 1} de ${paginas}</p>`;
+${i === paginas - 1 ? `<h3>${K.saldoTxt}: ${cop(saldo)}</h3>` : ""}<p style="text-align:right;color:#666">Página ${i + 1} de ${paginas}</p>`;
       document.body.appendChild(hoja);
       try {
         const lienzo = await html2canvas(hoja, { scale: 2, backgroundColor: "#ffffff" });
@@ -118,7 +128,7 @@ ${i === paginas - 1 ? `<h3>Saldo pendiente: ${cop(saldo)}</h3>` : ""}<p style="t
       const pdf = await crearPDF();
       if (!enviar) pdf.save(nombrePDF());
       else {
-        const texto = `Estado de cuenta ${elegido}. ${periodo}. Saldo pendiente: ${cop(saldo)}`;
+        const texto = `Estado de cuenta ${elegido}. ${periodo}. ${K.saldoTxt}: ${cop(saldo)}`;
         const archivo = new File([pdf.output("blob")], nombrePDF(), { type: "application/pdf" });
         let compartido = false;
         if (navigator.canShare?.({ files: [archivo] })) {
@@ -155,14 +165,14 @@ ${i === paginas - 1 ? `<h3>Saldo pendiente: ${cop(saldo)}</h3>` : ""}<p style="t
           <button style={boton} onClick={onClose}>Cerrar</button>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12 }}>
-          <input style={{ ...campo, flex: "1 1 200px" }} list="ec-prov" placeholder="Escribe el proveedor…" value={prov} onChange={(e) => setProv(e.target.value)} />
+          <input style={{ ...campo, flex: "1 1 200px" }} list="ec-prov" placeholder={`Escribe el ${K.tercero}…`} value={prov} onChange={(e) => setProv(e.target.value)} />
           <datalist id="ec-prov">{nombres.map((n) => <option key={n} value={n} />)}</datalist>
           Desde <input type="date" style={campo} value={desde} onChange={(e) => setDesde(e.target.value)} />
           Hasta <input type="date" style={campo} value={hasta} onChange={(e) => setHasta(e.target.value)} />
         </div>
         {error && <div style={{ color: "#B22222", fontSize: 13 }}>{error}</div>}
         {!datos && !error && <div>Cargando…</div>}
-        {datos && !elegido && <div style={{ fontSize: 13 }}>Elige un proveedor de la lista para ver sus movimientos.</div>}
+        {datos && !elegido && <div style={{ fontSize: 13 }}>Elige un {K.tercero} de la lista para ver sus movimientos.</div>}
         {elegido && (
           <>
             <div style={{ overflow: "auto", flex: 1 }}>
@@ -176,7 +186,7 @@ ${i === paginas - 1 ? `<h3>Saldo pendiente: ${cop(saldo)}</h3>` : ""}<p style="t
               </table>
             </div>
             {enlace && <div style={{ fontSize: 13 }}>El PDF se descargó. <a href={enlace} target="_blank" rel="noreferrer">Abre WhatsApp</a> y adjúntalo en el chat.</div>}
-            {descuadre && <div style={{ color: "#B22222", fontSize: 12 }}>Revisa: la cuenta por pagar muestra {cop(saldoVista)} y este extracto {cop(saldo)}.</div>}
+            {descuadre && <div style={{ color: "#B22222", fontSize: 12 }}>Revisa: {K.cuenta} muestra {cop(saldoVista)} y este extracto {cop(saldo)}.</div>}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
               <input style={{ ...campo, width: 150 }} placeholder="Celular WhatsApp" value={tel} onChange={(e) => setTel(e.target.value)} />
               <button style={{ ...boton, background: "#128C4A", color: "#fff" }} disabled={generando} onClick={() => enviarOdescargar(true)}>{generando ? "Generando…" : "Enviar PDF por WhatsApp"}</button>

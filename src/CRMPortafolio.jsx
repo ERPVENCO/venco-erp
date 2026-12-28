@@ -141,8 +141,8 @@ const CSS = `
 .pf-w .prod{display:flex;align-items:center;gap:calc(8*var(--u));margin:0 0 calc(12*var(--u))}
 .pf-w .prod i{font-style:normal;color:#f0a030;font-size:calc(11*var(--u));line-height:1}
 .pf-w .prod b{font-size:calc(14.67*var(--u))}
-.pf-w .fotos{display:flex;flex-wrap:wrap;gap:calc(14*var(--u));margin:calc(6*var(--u)) 0 calc(8*var(--u))}
-.pf-w .fotos img,.pf-w .fotos .pf-sf{width:calc(202*var(--u));height:calc(272*var(--u));object-fit:contain;background:#fff}
+.pf-w .fotos{display:flex;flex-wrap:nowrap;gap:calc(14*var(--u));margin:calc(6*var(--u)) 0 calc(8*var(--u))}
+.pf-w .fotos img,.pf-w .fotos .pf-sf{flex:1 1 0;min-width:0;max-width:calc(202*var(--u));aspect-ratio:3/4;height:auto;object-fit:contain;background:#fff}
 .pf-w .fotos .pf-sf{background:#ececec}
 .pf-w .fam-fin{margin-top:calc(14*var(--u))}
 
@@ -481,11 +481,14 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
           <div className="mut" style={{ margin: '6px 0' }}>
             Marca los productos que quieres mostrar. Usa ▲ ▼ para ordenar dentro de su familia.
             {conPrecios && ' Si un producto no tiene precio en la lista elegida, sale «Consultar» (o escríbele el precio a mano).'}
-            {esP && ' Los productos con el mismo «Mostrar como» (ej. la misma tocineta en caramelo y rojo) se juntan en una sola viñeta con sus fotos.'}
+            {esP && ' En cada producto, el selector «🔗 Viñeta» dice con cuáles sale junto: la misma viñeta = un solo bloque, con las fotos lado a lado. Los recortes déjalos en su propia viñeta.'}
           </div>
           {famsOrden.map(fm => {
             const fs = filas.filter(f => famDe(f.p) === fm)
             if (!fs.length) return null
+            const tits = []
+            fs.forEach(x => { const k = tituloDe(x.p); const e = tits.find(y => y.t.toLowerCase() === k.toLowerCase()); if (e) e.n++; else tits.push({ t: k, n: 1 }) })
+            const opciones = [...new Set([...tits.map(y => y.t), ...fs.map(x => x.p.nombre)])]
             return (
               <div key={fm}>
                 <div className="row" style={{ margin: '12px 0 2px' }}>
@@ -495,6 +498,7 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
                     <button className="pf-mv" onClick={() => setFuera(s => { const n = { ...s }; fs.forEach(f => { n[f.p.id] = true }); return n })}>⬜ ninguno</button>
                   </span>
                 </div>
+                {esP && <div className="mut" style={{ margin: '0 0 4px' }}>🔗 Viñetas: {tits.map(y => `${y.t} (${y.n})`).join(' · ')}</div>}
                 {fs.map(f => (
                   <div className="pf-fila" key={f.p.id}>
                     <div className="f1">
@@ -508,6 +512,15 @@ export default function CRMPortafolio({ productos, permitidas, permDe, vendedor,
                           onChange={e => setOv(s => ({ ...s, [f.p.id]: e.target.value }))} aria-label={'Precio de ' + f.p.nombre} />
                       )}
                     </div>
+                    {esP && (
+                      <div className="mut" style={{ margin: '4px 0 0 28px' }}>
+                        🔗 Viñeta{' '}
+                        <select value={tituloDe(f.p)} onChange={e => setTit(s => ({ ...s, [f.p.id]: e.target.value }))} aria-label={'Viñeta de ' + f.p.nombre} style={{ maxWidth: '70%' }}>
+                          {!opciones.includes(tituloDe(f.p)) && <option value={tituloDe(f.p)}>{tituloDe(f.p)}</option>}
+                          {opciones.map(o => <option key={o} value={o}>{o === f.p.nombre ? `Solo: ${o}` : `Junto en «${o}»`}</option>)}
+                        </select>
+                      </div>
+                    )}
                     {conPrecios && (f.nAuto > 1 || mu[f.p.id] !== undefined) && (
                       <div className="mut" style={{ margin: '4px 0 0 28px' }}>
                         📦 Unidades por paquete{' '}

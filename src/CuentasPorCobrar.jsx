@@ -3,7 +3,7 @@ import { supabase } from "./supabase";
 import DocumentoVenta from "./DocumentoVenta";
 import AbonoGeneral from "./AbonoGeneral";
 import AbonoSimple from "./AbonoSimple";
-
+import EstadoCuenta from "./EstadoCuenta";
 // ------------------------------------------------------------------
 // Ahumados M&Y — Cuentas por Cobrar
 // Lee de la vista `vista_cuentas_por_cobrar` (ventas a crédito con saldo en vivo)
@@ -127,6 +127,7 @@ export default function CuentasPorCobrar({ onVolver }) {
 
   // Saldo anterior
   const [clientesLista, setClientesLista] = useState([]);
+  const [verEstado, setVerEstado] = useState(false);
   const [modalSaldo, setModalSaldo] = useState(false);
   const [guardandoSaldo, setGuardandoSaldo] = useState(false);
   const saldoVacio = { cliente_id: "", referencia: "", monto: "", fecha: hoyBogota(), vencimiento: "" };
@@ -400,6 +401,9 @@ export default function CuentasPorCobrar({ onVolver }) {
           <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>📥 Cuentas por Cobrar</div>
           <p style={{ color: "#9A8E85", fontSize: 12, margin: 0 }}>Ventas a crédito pendientes de cobro a clientes</p>
         </div>
+        <button onClick={() => setVerEstado(true)} style={{ ...btnSecundario, marginLeft: "auto" }}>
+  📄 Estado de cuenta
+</button>
         <button
           onClick={() => { setFormSaldo({ ...saldoVacio, fecha: hoyBogota() }); setModalSaldo(true); }}
           style={{
@@ -410,6 +414,8 @@ export default function CuentasPorCobrar({ onVolver }) {
           ＋ Saldo anterior
         </button>
       </div>
+      
+      {verEstado && <EstadoCuenta tipo="cxc" proveedorInicial={filtroCliente} onClose={() => setVerEstado(false)} />}
 
       {error && (
         <div style={{ background: "#fdecea", color: COLOR_ROJO, padding: "10px 14px", borderRadius: 8, marginBottom: 16, fontSize: 13 }}>
