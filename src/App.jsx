@@ -3,6 +3,8 @@ import { supabase } from './supabase'
 import Login from './Login'
 import InstalarApp from './InstalarApp'
 import VozAsistente from './VozAsistente'
+import CalculadoraFlotante from './CalculadoraFlotante'
+import NotasFlotantes from './NotasFlotantes'
 import { publicarRecepcionVoz, emitirComandoVoz, solicitarAperturaRecepcion } from './vozBus'
 
 // =========================================================
@@ -23,6 +25,7 @@ const ReportesHome = lazy(() => import('./reportes/ReportesHome'))
 const Empleados = lazy(() => import('./Empleados'))
 const ControlInventarios = lazy(() => import('./ControlInventarios'))
 const CRMVentas = lazy(() => import('./CRMVentas'))
+const Planta = lazy(() => import('./Planta'))
 
 const SIDEBAR_WIDTH = 220
 
@@ -117,6 +120,8 @@ export default function App() {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
   const [modulo, setModulo] = useState('dashboard')
+  // Dentro de Manufactura hay dos vistas: producción (Manufactura) y Planta (pendientes + pedidos)
+  const [vistaManufactura, setVistaManufactura] = useState('manufactura')
 
   // =========================================================
   // ROL DEL USUARIO
@@ -376,6 +381,16 @@ export default function App() {
     />
   )
 
+  // Calculadora + conversor (🧮) y notas internas (📝, justo encima): botones pequeños flotantes
+  // a la izquierda, para no chocar con el icono de Veya.
+  // Si Veya queda a la izquierda en tu pantalla, cambia lado="izquierda" por lado="derecha" en los dos.
+  const calculadora = rol === 'vendedor' ? null : (
+    <>
+      <CalculadoraFlotante lado="izquierda" />
+      <NotasFlotantes esGerencia={rol === 'admin'} lado="izquierda" />
+    </>
+  )
+
   const renderContenido = () => (
     <Suspense fallback={<CargandoModulo />}>
       {moduloActivo === 'dashboard' && <PanelGeneral />}
@@ -383,7 +398,27 @@ export default function App() {
       {moduloActivo === 'producto_terminado' && <ProductoTerminado soloLectura={esSoloLectura('producto_terminado')} />}
       {moduloActivo === 'ventas' && <Ventas />}
       {moduloActivo === 'clientes' && <Clientes />}
-      {moduloActivo === 'manufactura' && <Manufactura rol={rol} />}
+      {moduloActivo === 'manufactura' && (
+        <>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+            {[['manufactura', '🏭 Manufactura'], ['planta', '📝 Planta']].map(([k, t]) => (
+              <button
+                key={k}
+                onClick={() => setVistaManufactura(k)}
+                style={{
+                  padding: '8px 18px', borderRadius: 20, fontSize: 13, fontWeight: 600, cursor: 'pointer',
+                  border: `1px solid ${vistaManufactura === k ? '#B22222' : '#cfc7bb'}`,
+                  background: vistaManufactura === k ? '#B22222' : '#fff',
+                  color: vistaManufactura === k ? '#fff' : '#555'
+                }}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+          {vistaManufactura === 'planta' ? <Planta rol={rol} /> : <Manufactura rol={rol} />}
+        </>
+      )}
       {moduloActivo === 'proveedores' && <Proveedores />}
       {moduloActivo === 'compras' && <Compras />}
       {moduloActivo === 'finanzas' && <Finanzas />}
@@ -404,6 +439,7 @@ export default function App() {
           <ReportesHome onSalir={() => setModulo('dashboard')} />
         </Suspense>
         {vozAsistente}
+        {calculadora}
       </div>
     )
   }
@@ -490,6 +526,9 @@ export default function App() {
 
         {/* ASISTENTE DE VOZ */}
         {vozAsistente}
+
+        {/* CALCULADORA + NOTAS FLOTANTES */}
+        {calculadora}
       </div>
     )
   }
@@ -573,6 +612,9 @@ export default function App() {
 
       {/* ASISTENTE DE VOZ */}
       {vozAsistente}
+
+      {/* CALCULADORA + NOTAS FLOTANTES */}
+      {calculadora}
     </div>
   )
 }

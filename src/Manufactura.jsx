@@ -1291,7 +1291,7 @@ function Produccion({ puede, onVolver }) {
         if (!b || b.v !== 1 || !Array.isArray(b.cajas) || Date.now() - b.ts > BORRADOR_TTL_MS) { localStorage.removeItem(claveBorrador); return }
         const cajasListas = await refrescarLotesCajas(b.cajas)
         if (cajasRef.current.length > 0) return // mientras tanto el usuario ya empezó otra cosa
-        setCajas(cajasListas)
+        setCajas(cajasListas.map(c => ({ ...c, unidad_mp: 'g' })))
         setFechaProduccion(b.fechaProduccion || hoyISO())
         setOperario(b.operario || '')
         setObservaciones(b.observaciones || '')
@@ -1335,8 +1335,8 @@ function Produccion({ puede, onVolver }) {
     setProductos(prods || [])
     setSubproductos(subs || [])
     setCatalogoCompleto(mats || [])
-    // Receta libre: solo materia prima y empaques (los insumos de mezcla no se ofrecen aquí)
-    setMaterialesLibres((mats || []).filter(m => m.categoria_mp === 'materia_prima' || m.categoria_mp === 'empaques'))
+    // Receta libre: materia prima, empaques e insumos aplicados por fuera del bache (ej. tripolifosfato, colores)
+    setMaterialesLibres((mats || []).filter(m => m.categoria_mp === 'materia_prima' || m.categoria_mp === 'empaques' || m.categoria_mp === 'insumos'))
     setBatchEnUso((bchs || []).find(b => b.estado === 'en_uso') || null)
     setBatchesDisp((bchs || []).filter(b => b.estado !== 'en_uso'))
   }
@@ -1380,7 +1380,7 @@ function Produccion({ puede, onVolver }) {
   })
 
   const cajaVacia = () => ({
-    cantidad_procesada: '', unidad_mp: 'kg',
+    cantidad_procesada: '', unidad_mp: 'g',
     tiene_subproducto: false, subproducto_id: '', cantidad_subproducto: '',
     tiene_recorte: false, recorte_id: '', cantidad_recorte: '',
     tiene_sobrante: false, sobrante_id: '', cantidad_sobrante: '',
@@ -1424,6 +1424,7 @@ function Produccion({ puede, onVolver }) {
         const prod = productos.find(x => x.id === valor)
         p.nombre_producto = prod?.nombre || ''
         p.receta_tipo = prod?.receta_tipo || 'fija'
+        p.unidad_producto = prod?.unidad || 'g'
         // Se limpia de inmediato; la receta fija llega después via debounce
         p.ingredientes = []
       }
@@ -1845,7 +1846,7 @@ function Produccion({ puede, onVolver }) {
           }
         }))
         return {
-          cantidad_procesada: g.cantidad_procesada, unidad_mp: g.unidad_mp || 'kg',
+          cantidad_procesada: g.cantidad_procesada, unidad_mp: 'g',
           tiene_subproducto: !!g.subproducto_id, subproducto_id: g.subproducto_id || '', cantidad_subproducto: g.cantidad_subproducto ?? '',
           tiene_recorte: !!g.recorte_id, recorte_id: g.recorte_id || '', cantidad_recorte: g.cantidad_recorte ?? '',
           tiene_sobrante: !!g.sobrante_id, sobrante_id: g.sobrante_id || '', cantidad_sobrante: g.cantidad_sobrante ?? '',
@@ -2355,9 +2356,7 @@ function Produccion({ puede, onVolver }) {
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
                     <div><label style={lbl}>CANTIDAD DE MATERIA PRIMA PROCESADA *</label><input type="number" value={caja.cantidad_procesada} onChange={e => actualizarCaja(cajaIdx, 'cantidad_procesada', e.target.value)} placeholder="0" style={inp} /></div>
                     <div><label style={lbl}>UNIDAD</label>
-                      <select value={caja.unidad_mp} onChange={e => actualizarCaja(cajaIdx, 'unidad_mp', e.target.value)} style={inp}>
-                        <option value="kg">kg</option><option value="lb">lb</option><option value="g">g</option>
-                      </select>
+                      <input value="g" readOnly style={inp} />
                     </div>
                   </div>
 
@@ -2387,9 +2386,7 @@ function Produccion({ puede, onVolver }) {
                           </div>
                           <div><label style={lbl}>CANTIDAD PRODUCIDA *</label><input type="number" value={p.cantidad_producida} onChange={e => actualizarProducto(cajaIdx, prodIdx, 'cantidad_producida', e.target.value)} placeholder="0" style={inp} /></div>
                           <div><label style={lbl}>UNIDAD</label>
-                            <select value={p.unidad_producto} onChange={e => actualizarProducto(cajaIdx, prodIdx, 'unidad_producto', e.target.value)} style={inp}>
-                              <option value="kg">kg</option><option value="lb">lb</option><option value="und">und</option><option value="g">g</option>
-                            </select>
+                            <input value={p.unidad_producto} readOnly style={inp} />
                           </div>
                           <div><label style={lbl}>LOTE PT <span style={{ fontSize: 9, color: '#9A8E85' }}>(auto)</span></label><input value={p.lote_producto} onChange={e => actualizarProducto(cajaIdx, prodIdx, 'lote_producto', e.target.value)} placeholder={generarLote('PT')} style={inp} /></div>
                         </div>
@@ -2441,7 +2438,7 @@ function Produccion({ puede, onVolver }) {
                           <div style={{ background: '#fff', borderRadius: 7, padding: 12, marginBottom: 10 }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                               <div style={{ fontSize: 10, color: '#C07D00', fontWeight: 600 }}>🥩 MATERIAS PRIMAS USADAS (receta libre — eliges la materia prima y la cantidad; los lotes se asignan solos por FIFO)</div>
-                              <button onClick={() => agregarMateriaPrimaLibre(cajaIdx, prodIdx)} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}>＋ Materia prima</button>
+                              <button onClick={() => agregarMateriaPrimaLibre(cajaIdx, prodIdx)} style={{ background: '#FEF3DC', color: '#C07D00', border: 'none', borderRadius: 6, padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}>＋ Materia prima o insumo</button>
                             </div>
                             {p.ingredientes.filter(i => !i.autoEmpaque).length === 0 && (
                               <div style={{ fontSize: 12, color: '#9A8E85', textAlign: 'center', padding: 8 }}>Agrega al menos una materia prima usada</div>
@@ -2454,7 +2451,7 @@ function Produccion({ puede, onVolver }) {
                               return (
                                 <div key={ingIdx} style={{ background: '#F4F1ED', borderRadius: 7, padding: 12, marginBottom: 8, border: `1px solid ${okTotal ? '#DDD8CF' : '#F5C2C2'}` }}>
                                   <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr auto', gap: 8, alignItems: 'end', marginBottom: 8 }}>
-                                    <div><label style={lbl}>MATERIA PRIMA / EMPAQUE</label>
+                                    <div><label style={lbl}>MATERIA PRIMA / INSUMO / EMPAQUE</label>
                                       <select value={ing.materia_prima_id} onChange={e => actualizarMateriaPrimaLibre(cajaIdx, prodIdx, ingIdx, 'materia_prima_id', e.target.value)} style={inp}>
                                         <option value="">Selecciona...</option>
                                         {Object.entries(agruparMateriales(opcionesLibres(p))).map(([cat, items]) => (

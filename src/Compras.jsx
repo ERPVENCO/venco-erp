@@ -2,6 +2,7 @@ import { useState, useEffect, Fragment, useRef } from 'react'
 import { supabase } from './supabase'
 import ModalEliminar from './ModalEliminar'
 import ComprasPendientes from './ComprasPendientes'
+import ConteoInsumos from './ConteoInsumos'
 import { siguienteFolio, generarCodigoLote, trazAFila } from './recepcionUtils'
 
 // supabase-js NO lanza excepción cuando algo falla: devuelve { error }.
@@ -49,6 +50,8 @@ export default function Compras() {
   // Evitan que un doble clic ejecute guardar / eliminar dos veces
   const eliminandoRef = useRef(false)
   const guardandoRef = useRef(false)
+  const [contados, setContados] = useState([]) // insumos que se controlan por conteo
+  useEffect(() => { supabase.from('insumo_conteo').select('producto_id').then(({ data }) => setContados((data || []).map(x => x.producto_id))) }, [])
 
   const [compra, setCompra] = useState({
     proveedor_id: '', factura_proveedor: '',
@@ -499,6 +502,12 @@ export default function Compras() {
       const proveedor = proveedores.find(p => p.id === compra.proveedor_id)
       const { data: { user } } = await supabase.auth.getUser()
 
+      // Conteo opcional: se hace ANTES de sumar lo que llega
+      for (const it of items) {
+        if (!contados.includes(it.producto_id) || it.queda === undefined || it.queda === '') continue
+        ok(await supabase.rpc('registrar_conteo', { p_insumo: it.producto_id, p_queda: parseFloat(it.queda), p_origen: 'compra', p_usuario: user?.email || '' }))
+      }
+
       folio = await siguienteFolio()
       const data = ok(await supabase.from('compras').insert([{
         folio, proveedor_id: compra.proveedor_id, proveedor_nombre: proveedor?.empresa || '',
@@ -715,6 +724,8 @@ export default function Compras() {
         />
       )}
 
+      {vista === 'compras' && <ConteoInsumos gerencia origen="boton" onGuardado={cargarMaterias} />}
+
       {vista === 'compras' && mostrarForm && (
         <div style={{ background: '#fff', border: '1px solid #DDD8CF', borderRadius: 9, padding: 24, marginBottom: 20 }}>
           <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 16 }}>
@@ -851,6 +862,13 @@ export default function Compras() {
                       <button onClick={() => eliminarItem(index)} style={{ padding: '8px 10px', background: '#FCEAEA', color: '#B22222', border: 'none', borderRadius: 7, cursor: 'pointer', fontSize: 14, marginBottom: 1 }}>✕</button>
                     ) : <span />}
                   </div>
+
+                  {!editandoId && contados.includes(item.producto_id) && (
+                    <div style={{ marginBottom: 10 }}>
+                      <label style={lbl}>¿CUÁNTO QUEDA DEL ANTERIOR? (opcional, en {prod?.unidad || 'g'}, sin contar lo que llegó)</label>
+                      <input type="number" min="0" value={item.queda || ''} onChange={e => actualizarItem(index, 'queda', e.target.value)} style={{ ...inp, maxWidth: 220 }} />
+                    </div>
+                  )}
 
                   {item.subtotal > 0 && <div style={{ fontSize: 11, color: '#1A9156', fontWeight: 600, marginBottom: 10 }}>Subtotal: ${item.subtotal.toLocaleString('es-CO')}</div>}
 
