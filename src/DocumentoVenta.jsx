@@ -98,8 +98,18 @@ export default function DocumentoVenta({ venta, onCerrar }) {
       contenido = contenido.split(rgb).join(destino)
     })
 
-    const ventanaImpresion = window.open('', '_blank')
-    ventanaImpresion.document.write(`
+    // Se imprime desde un marco oculto: no se abre ni se cierra ninguna ventana,
+    // así el sistema no se sale al imprimir.
+    document.getElementById('marco-impresion')?.remove()
+
+    const marco = document.createElement('iframe')
+    marco.id = 'marco-impresion'
+    marco.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;'
+    document.body.appendChild(marco)
+
+    const doc = marco.contentWindow.document
+    doc.open()
+    doc.write(`
       <html>
         <head>
           <title>${venta.folio}</title>
@@ -126,9 +136,13 @@ export default function DocumentoVenta({ venta, onCerrar }) {
         <body>${contenido}</body>
       </html>
     `)
-    ventanaImpresion.document.close()
-    ventanaImpresion.focus()
-    setTimeout(() => { ventanaImpresion.print(); ventanaImpresion.close() }, 500)
+    doc.close()
+
+    // Esperar a que cargue el logo antes de imprimir
+    setTimeout(() => {
+      marco.contentWindow.focus()
+      marco.contentWindow.print()
+    }, 500)
   }
 
   const cargarLibreria = (src) => new Promise((res, rej) => {
