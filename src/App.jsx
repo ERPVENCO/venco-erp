@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense } from 'react'
+import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 import { supabase } from './supabase'
 import Login from './Login'
 import InstalarApp from './InstalarApp'
@@ -35,6 +35,14 @@ const CargandoModulo = () => (
     Cargando módulo...
   </div>
 )
+
+// Recordar en el dispositivo dónde estaba el usuario (sobrevive a una recarga)
+const leerGuardado = (clave, porDefecto) => {
+  try { return localStorage.getItem(clave) || porDefecto } catch { return porDefecto }
+}
+const guardar = (clave, valor) => {
+  try { localStorage.setItem(clave, valor) } catch { /* sin almacenamiento: no pasa nada */ }
+}
 
 // =========================================================
 // PERMISOS POR ROL
@@ -119,9 +127,12 @@ function filtrarMenuPorRol(menu, rol, extra = []) {
 export default function App() {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
-  const [modulo, setModulo] = useState('dashboard')
+  const [modulo, setModulo] = useState(() => leerGuardado('erp_modulo', 'dashboard'))
   // Dentro de Manufactura hay dos vistas: producción (Manufactura) y Planta (pendientes + pedidos)
-  const [vistaManufactura, setVistaManufactura] = useState('manufactura')
+  const [vistaManufactura, setVistaManufactura] = useState(() => leerGuardado('erp_vista_manufactura', 'manufactura'))
+
+  useEffect(() => { guardar('erp_modulo', modulo) }, [modulo])
+  useEffect(() => { guardar('erp_vista_manufactura', vistaManufactura) }, [vistaManufactura])
 
   // =========================================================
   // ROL DEL USUARIO
@@ -130,16 +141,29 @@ export default function App() {
   const [rolCargado, setRolCargado] = useState(false)
   // Registro de la tabla vendedores que corresponde a este usuario (si existe)
   const [vendedor, setVendedor] = useState(null)
+  // Correo cuyo rol ya se cargó
+  const correoCargado = useRef(null)
 
   const cargarRol = async (email) => {
-    setRolCargado(false)
     const correo = email.toLowerCase()
+    // Supabase vuelve a avisar la sesión al regresar a la app. Si es el mismo usuario,
+    // se revisa el rol en silencio, sin desmontar la pantalla ni los formularios.
+    const mismoUsuario = correoCargado.current === correo
+    if (!mismoUsuario) setRolCargado(false)
 
-    const [{ data: emp }, { data: ven }, { data: acc }] = await Promise.all([
+    const [rEmp, rVen, rAcc] = await Promise.all([
       supabase.from('empleados').select('rol, activo').eq('email', correo).maybeSingle(),
       supabase.from('vendedores').select('*').eq('usuario_email', correo).maybeSingle(),
       supabase.from('accesos_sistema').select('rol, activo').eq('email', correo).maybeSingle(),
     ])
+
+    const huboError = rEmp.error || rVen.error || rAcc.error
+    // Sin señal al volver: se conserva el rol que ya tenía
+    if (mismoUsuario && huboError) return
+
+    const emp = rEmp.data
+    const ven = rVen.data
+    const acc = rAcc.data
 
     const vendedorActivo = ven && ven.activo !== false ? ven : null
     setVendedor(vendedorActivo)
@@ -153,6 +177,7 @@ export default function App() {
     } else {
       setRol(null) // sin registro o desactivado → sin acceso a módulos
     }
+    if (!huboError) correoCargado.current = correo
     setRolCargado(true)
   }
 
@@ -182,6 +207,7 @@ export default function App() {
       const u = session?.user ?? null
       setUser(u)
       if (u?.email) cargarRol(u.email)
+      else correoCargado.current = null
     })
 
     return () => {
